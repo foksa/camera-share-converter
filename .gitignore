@@ -1,0 +1,25 @@
+# Android / Gradle
+.gradle/
+.gradle-user-home/
+.kotlin/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+.android-sdk/
+
+# FFmpegKitNext build workspace; the verified AAR under ffmpeg/libs is committed.
+ffmpeg/.vendor/
+
+# Private real-camera fixtures
+test-fixtures/private/
+test-fixtures/generated/
+*.jks
+*.keystore
+
+# macOS
+.DS_Store
