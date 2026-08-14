@@ -65,7 +65,6 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge, Thum
     private val transcoding = AtomicBoolean(false)
     private val available by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         runCatching {
-            FFmpegKitConfig.setSessionHistorySize(2)
             FFmpegKitConfig.getFFmpegVersion().removePrefix("n") == EXPECTED_FFMPEG_VERSION
         }
             .getOrDefault(false)

@@ -1,6 +1,7 @@
 package dev.foksa.camerashareconverter
 
 import android.app.Application
+import android.util.Log
 import androidx.room.Room
 import dev.foksa.camerashareconverter.data.AppDatabase
 import dev.foksa.camerashareconverter.data.JobRepository
@@ -48,14 +49,20 @@ class AppContainer(
     val transcoder = HybridTranscoder(Media3TranscodeEngine(application), nativeBridge)
 
     private val initialized = applicationScope.async {
-        outputs.cleanupPendingOutputs()
-        repository.recoverInterruptedJobs()
-        repository.cleanupOrphanedThumbnails()
-        outputs.cleanupTemporaryFiles()
-        nativeBridge.cleanupTemporaryFiles()
+        runCatching {
+            outputs.cleanupPendingOutputs()
+            repository.recoverInterruptedJobs()
+            repository.cleanupOrphanedThumbnails()
+            outputs.cleanupTemporaryFiles()
+            nativeBridge.cleanupTemporaryFiles()
+        }.onFailure { Log.w(TAG, "Startup cleanup did not complete.", it) }
     }
 
     suspend fun awaitInitialized() {
         initialized.await()
+    }
+
+    private companion object {
+        const val TAG = "AppContainer"
     }
 }

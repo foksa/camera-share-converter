@@ -25,7 +25,14 @@ internal object FfmpegCommandFactory {
         return buildList {
             addAll(listOf("-hide_banner", "-nostdin", "-y", "-loglevel", "warning"))
             addAll(listOf("-autorotate", "-i", input))
-            addAll(listOf("-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1"))
+            addAll(
+                listOf(
+                    "-map", "0:v:0",
+                    "-map", "0:a:0?",
+                    "-map_metadata", "-1",
+                    "-map_metadata:s:v:0", "-1",
+                ),
+            )
             addAll(listOf("-sn", "-dn", "-vf", filters))
             addAll(listOf("-c:v", "h264_mediacodec", "-profile:v", profile))
             addAll(listOf("-level:v", if (spec.frameRate > 30.001) "4.2" else "4.0"))

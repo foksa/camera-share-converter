@@ -93,6 +93,7 @@ fun CameraShareApp(
     onOpen: (Uri) -> Unit,
 ) {
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
+    val thumbnailVersions by viewModel.thumbnailVersions.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         viewModel.addVideos(it)
     }
@@ -181,6 +182,7 @@ fun CameraShareApp(
                     JobCard(
                         job = job,
                         thumbnailPath = viewModel.thumbnailPath(job.id),
+                        thumbnailVersion = thumbnailVersions[job.id] ?: 0L,
                         onShare = onShare,
                         onOpen = onOpen,
                         onRetry = { viewModel.retry(job.id, onStartConversions) },
@@ -251,6 +253,7 @@ private fun PresetCard(nativeAvailable: Boolean) {
 private fun JobCard(
     job: ConversionJob,
     thumbnailPath: String,
+    thumbnailVersion: Long,
     onShare: (Uri) -> Unit,
     onOpen: (Uri) -> Unit,
     onRetry: () -> Unit,
@@ -283,7 +286,7 @@ private fun JobCard(
             }
             JobThumbnail(
                 path = thumbnailPath,
-                loadKey = job.state,
+                version = thumbnailVersion,
                 contentDescription = "Preview of ${job.displayName}",
             )
             if (job.state == JobState.CONVERTING) {
@@ -329,10 +332,10 @@ private fun JobCard(
 @Composable
 private fun JobThumbnail(
     path: String,
-    loadKey: JobState,
+    version: Long,
     contentDescription: String,
 ) {
-    val thumbnail by produceState<ImageBitmap?>(null, path, loadKey) {
+    val thumbnail by produceState<ImageBitmap?>(null, path, version) {
         value = withContext(Dispatchers.IO) {
             BitmapFactory.decodeFile(path)?.asImageBitmap()
         }

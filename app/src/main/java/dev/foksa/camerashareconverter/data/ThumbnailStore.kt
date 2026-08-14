@@ -5,6 +5,10 @@ import android.net.Uri
 import dev.foksa.camerashareconverter.transcoder.MediaProbe
 import dev.foksa.camerashareconverter.transcoder.ThumbnailGenerator
 import dev.foksa.camerashareconverter.transcoder.ThumbnailRequest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -16,6 +20,9 @@ class ThumbnailStore(
 ) {
     private val directory = File(context.cacheDir, "thumbnails")
     private val mutex = Mutex()
+    private val _versions = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    val versions: StateFlow<Map<String, Long>> = _versions.asStateFlow()
 
     fun fileFor(jobId: String): File = File(directory, "$jobId.jpg")
 
@@ -35,24 +42,35 @@ class ThumbnailStore(
             )
             val result = runCatching { generator.generateThumbnail(request) }
                 .getOrElse { Result.failure(it) }
-            if (result.isSuccess && pending.length() > 0L) {
+            val installed = if (result.isSuccess && pending.length() > 0L) {
                 output.delete()
                 if (!pending.renameTo(output)) {
-                    runCatching { pending.copyTo(output, overwrite = true) }
+                    val copied = runCatching { pending.copyTo(output, overwrite = true) }.isSuccess
                     pending.delete()
+                    copied
+                } else {
+                    true
                 }
             } else {
                 pending.delete()
+                false
+            }
+            if (installed && output.length() > 0L) {
+                _versions.update { versions ->
+                    versions + (jobId to ((versions[jobId] ?: 0L) + 1L))
+                }
             }
         }
     }
 
     suspend fun delete(jobId: String) = mutex.withLock {
         deleteFiles(jobId)
+        _versions.update { it - jobId }
     }
 
     suspend fun delete(jobIds: Collection<String>) = mutex.withLock {
         jobIds.forEach(::deleteFiles)
+        _versions.update { it - jobIds.toSet() }
     }
 
     suspend fun cleanupOrphans(validJobIds: suspend () -> Set<String>) = mutex.withLock {
@@ -61,6 +79,7 @@ class ThumbnailStore(
             val jobId = file.name.removeSuffix(".jpg")
             if (file.extension != "jpg" || jobId !in validIds) file.delete()
         }
+        _versions.update { versions -> versions.filterKeys(validIds::contains) }
     }
 
     private fun deleteFiles(jobId: String) {

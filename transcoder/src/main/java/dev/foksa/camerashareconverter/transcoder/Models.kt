@@ -191,6 +191,7 @@ interface ThumbnailGenerator {
 
 fun MediaProbe.isAlreadyCompatible(): Boolean =
     rejectionReason == null &&
+        transfer == TransferCharacteristic.BT709 &&
         codec == VideoCodec.H264 &&
         bitDepth == 8 &&
         chromaSampling == ChromaSampling.YUV420 &&

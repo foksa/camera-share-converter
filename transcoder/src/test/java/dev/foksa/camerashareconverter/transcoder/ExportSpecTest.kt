@@ -50,6 +50,7 @@ class ExportSpecTest {
         assertTrue(probe().isAlreadyCompatible())
         assertFalse(probe(bitDepth = null).isAlreadyCompatible())
         assertFalse(probe(chroma = ChromaSampling.UNKNOWN).isAlreadyCompatible())
+        assertFalse(probe(transfer = TransferCharacteristic.UNKNOWN).isAlreadyCompatible())
         assertFalse(probe(audioCodec = "pcm_s24le").isAlreadyCompatible())
         assertFalse(probe(audioSampleRate = 44_100).isAlreadyCompatible())
     }

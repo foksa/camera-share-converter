@@ -26,6 +26,7 @@ class FfmpegCommandFactoryTest {
         assertOption(arguments, "-movflags", "+faststart")
         assertOption(arguments, "-loglevel", "warning")
         assertOption(arguments, "-map_metadata", "-1")
+        assertOption(arguments, "-map_metadata:s:v:0", "-1")
         assertEquals("-i", arguments[arguments.indexOf("-autorotate") + 1])
         assertTrue(option(arguments, "-vf").contains("colorspace=all=bt709"))
         assertTrue(option(arguments, "-vf").contains("format=yuv420p:dither=fsb"))

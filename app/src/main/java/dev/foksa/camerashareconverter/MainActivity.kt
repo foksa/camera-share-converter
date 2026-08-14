@@ -104,6 +104,8 @@ class CameraShareViewModel(application: Application) : AndroidViewModel(applicat
 
     val nativeDecoderAvailable: Boolean get() = container.nativeBridge.isAvailable
 
+    val thumbnailVersions = container.thumbnails.versions
+
     fun thumbnailPath(jobId: String): String = container.thumbnails.fileFor(jobId).absolutePath
 
     fun addVideos(uris: List<Uri>) {

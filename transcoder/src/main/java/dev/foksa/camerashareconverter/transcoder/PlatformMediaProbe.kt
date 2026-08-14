@@ -74,7 +74,7 @@ class PlatformMediaProbe(private val context: Context) {
             MediaFormat.COLOR_TRANSFER_HLG -> TransferCharacteristic.HLG
             MediaFormat.COLOR_TRANSFER_ST2084 -> TransferCharacteristic.PQ
             MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> TransferCharacteristic.BT709
-            MediaFormat.COLOR_TRANSFER_LINEAR -> TransferCharacteristic.UNVERIFIED
+            MediaFormat.COLOR_TRANSFER_LINEAR -> TransferCharacteristic.UNKNOWN
             else -> if (mime == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION) {
                 TransferCharacteristic.DOLBY_VISION
             } else if (profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
@@ -82,7 +82,7 @@ class PlatformMediaProbe(private val context: Context) {
             ) {
                 TransferCharacteristic.PQ
             } else {
-                TransferCharacteristic.UNVERIFIED
+                TransferCharacteristic.UNKNOWN
             }
         }
         return if (transfer == TransferCharacteristic.BT709 &&
@@ -99,7 +99,8 @@ class PlatformMediaProbe(private val context: Context) {
         .any { track ->
             extractor.selectTrack(track)
             try {
-                extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED != 0
+                val sampleFlags = extractor.sampleFlags
+                sampleFlags >= 0 && sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED != 0
             } finally {
                 extractor.unselectTrack(track)
             }
