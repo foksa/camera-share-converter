@@ -4,6 +4,10 @@ Camera Share Converter is a free, offline Android app that turns difficult camer
 
 The app requests no broad storage access and has no internet permission, ads, analytics, accounts, subscriptions, or cloud service. It uses Android's document picker for input and saves completed videos to `Movies/Camera Share Converter`.
 
+After analysis, FFmpeg creates a small offline JPEG thumbnail for each supported clip so footage can be identified before conversion. Thumbnails stay in the app cache and are removed with their queue entries.
+
+Clips that already meet the complete share preset are shared directly without recompression.
+
 ## Export preset
 
 - Up to 1920×1080 without upscaling; aspect ratio and orientation are preserved.
@@ -52,7 +56,7 @@ The script checks out FFmpegKitNext commit `1022763a9488f0995db6505d4d4142347714
 ## Test
 
 ```sh
-./gradlew :transcoder:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+./gradlew :transcoder:testDebugUnitTest :ffmpeg:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
 ./test-fixtures/generate_fixtures.sh
 ./test-fixtures/validate_output.sh input.mp4 converted.mp4
 ```

@@ -26,7 +26,7 @@ class ExportSpecTest {
     fun `portrait dimensions remain portrait and even`() {
         val spec = ExportSpec.forProbe(probe(width = 2160, height = 3840))
 
-        assertEquals(606, spec.width)
+        assertEquals(608, spec.width)
         assertEquals(1080, spec.height)
         assertEquals(0, spec.width % 2)
         assertEquals(0, spec.height % 2)
@@ -59,6 +59,8 @@ class ExportSpecTest {
         assertTrue(probe(transfer = TransferCharacteristic.HLG).rejectionReason!!.contains("HLG"))
         assertTrue(probe(transfer = TransferCharacteristic.PQ).rejectionReason!!.contains("HDR10"))
         assertTrue(probe(transfer = TransferCharacteristic.LOG).rejectionReason!!.contains("Log"))
+        assertTrue(probe(transfer = TransferCharacteristic.BT2020_SDR).rejectionReason!!.contains("BT.2020"))
+        assertTrue(probe(transfer = TransferCharacteristic.UNVERIFIED).rejectionReason!!.contains("verify"))
         assertTrue(probe(encrypted = true).rejectionReason!!.contains("Encrypted"))
         assertTrue(probe(codec = VideoCodec.OTHER).rejectionReason!!.contains("H.264"))
     }

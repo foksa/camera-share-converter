@@ -17,15 +17,15 @@ class HybridTranscoder(
         onProgress: suspend (TranscodeProgress) -> Unit,
     ): TranscodeOutcome {
         request.probe.rejectionReason?.let {
+            request.outputFile.delete()
             return TranscodeOutcome.Failure(TranscodeFailure(FailureCode.UNSUPPORTED_INPUT, it))
         }
 
         if (hardwareEngine.canHandle(request.probe)) {
-            active = hardwareEngine
-            when (val outcome = hardwareEngine.transcode(request, onProgress)) {
+            when (val outcome = runEngine(hardwareEngine, request, onProgress)) {
                 is TranscodeOutcome.Success -> return outcome
                 is TranscodeOutcome.Failure -> {
-                    if (!nativeEngine.isAvailable || outcome.failure.code == FailureCode.CANCELED) return outcome
+                    if (!nativeEngine.isAvailable || outcome.failure.code !in FALLBACK_FAILURES) return outcome
                     request.outputFile.delete()
                     onProgress(TranscodeProgress(0))
                 }
@@ -33,6 +33,7 @@ class HybridTranscoder(
         }
 
         if (!nativeEngine.isAvailable) {
+            request.outputFile.delete()
             return TranscodeOutcome.Failure(
                 TranscodeFailure(
                     FailureCode.DECODER_UNAVAILABLE,
@@ -40,11 +41,27 @@ class HybridTranscoder(
                 ),
             )
         }
-        active = nativeEngine
-        return nativeEngine.transcode(request, onProgress)
+        return runEngine(nativeEngine, request, onProgress)
     }
 
     override fun cancel() {
         active?.cancel()
+    }
+
+    private suspend fun runEngine(
+        engine: TranscodeEngine,
+        request: TranscodeRequest,
+        onProgress: suspend (TranscodeProgress) -> Unit,
+    ): TranscodeOutcome {
+        active = engine
+        return try {
+            engine.transcode(request, onProgress)
+        } finally {
+            if (active === engine) active = null
+        }
+    }
+
+    private companion object {
+        val FALLBACK_FAILURES = setOf(FailureCode.DECODER_UNAVAILABLE, FailureCode.ENGINE_ERROR)
     }
 }

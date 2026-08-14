@@ -5,6 +5,7 @@ import androidx.room.Room
 import dev.foksa.camerashareconverter.data.AppDatabase
 import dev.foksa.camerashareconverter.data.JobRepository
 import dev.foksa.camerashareconverter.data.MediaStoreOutput
+import dev.foksa.camerashareconverter.data.ThumbnailStore
 import dev.foksa.camerashareconverter.ffmpeg.FfmpegNativeBridge
 import dev.foksa.camerashareconverter.transcoder.HybridTranscoder
 import dev.foksa.camerashareconverter.transcoder.Media3TranscodeEngine
@@ -13,7 +14,7 @@ import dev.foksa.camerashareconverter.transcoder.PlatformMediaProbe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 
 class CameraShareApplication : Application() {
     lateinit var container: AppContainer
@@ -21,25 +22,40 @@ class CameraShareApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer(this)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            container.outputs.cleanupPendingOutputs()
-            container.repository.recoverInterruptedJobs()
-            container.outputs.cleanupTemporaryFiles()
-        }
+        val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        container = AppContainer(this, applicationScope)
     }
 }
 
-class AppContainer(application: Application) {
+class AppContainer(
+    application: Application,
+    applicationScope: CoroutineScope,
+) {
     private val database = Room.databaseBuilder(
         application,
         AppDatabase::class.java,
         "camera_share.db",
-    ).build()
+    )
+        // The queue contains transient URI grants, so retaining it without a migration is harmful.
+        .fallbackToDestructiveMigration(dropAllTables = true)
+        .build()
 
     val nativeBridge = FfmpegNativeBridge(application)
     val analyzer = MediaAnalyzer(PlatformMediaProbe(application), nativeBridge)
-    val repository = JobRepository(application, database.jobs(), analyzer)
+    val thumbnails = ThumbnailStore(application, nativeBridge)
+    val repository = JobRepository(application, database.jobs(), analyzer, thumbnails, applicationScope)
     val outputs = MediaStoreOutput(application)
     val transcoder = HybridTranscoder(Media3TranscodeEngine(application), nativeBridge)
+
+    private val initialized = applicationScope.async {
+        outputs.cleanupPendingOutputs()
+        repository.recoverInterruptedJobs()
+        repository.cleanupOrphanedThumbnails()
+        outputs.cleanupTemporaryFiles()
+        nativeBridge.cleanupTemporaryFiles()
+    }
+
+    suspend fun awaitInitialized() {
+        initialized.await()
+    }
 }

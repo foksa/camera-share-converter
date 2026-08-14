@@ -61,7 +61,6 @@ class MediaStoreOutput(private val context: Context) {
 
     fun cleanupTemporaryFiles() {
         File(context.cacheDir, "conversion").listFiles()?.forEach(File::delete)
-        File(context.cacheDir, "staging").listFiles()?.forEach(File::delete)
     }
 
     fun cleanupPendingOutputs() {

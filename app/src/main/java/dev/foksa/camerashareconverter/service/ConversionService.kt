@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.ClipData
 import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
@@ -24,13 +27,37 @@ import dev.foksa.camerashareconverter.transcoder.TranscodeOutcome
 import dev.foksa.camerashareconverter.transcoder.TranscodeRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class ConversionService : LifecycleService() {
     private val container get() = (application as CameraShareApplication).container
     private var worker: Job? = null
     private var currentJobId: String? = null
     private var currentPending: MediaStoreOutput.Pending? = null
+    private var currentTemporary: File? = null
+    private var lastStartId: Int = 0
+    private var terminalFailure: TranscodeFailure? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private val openAppIntent by lazy {
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+    private val cancelIntent by lazy {
+        PendingIntent.getService(
+            this,
+            1,
+            Intent(this, ConversionService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -39,19 +66,23 @@ class ConversionService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        lastStartId = startId
         if (intent?.action == ACTION_CANCEL) {
-            cancelCurrent()
+            cancelCurrent(TranscodeFailure(FailureCode.CANCELED, "Conversion canceled."))
             return Service.START_NOT_STICKY
         }
-        startAsForeground("Preparing conversion…", 0, true)
         if (worker?.isActive != true) {
-            worker = lifecycleScope.launch { processQueue() }
+            terminalFailure = null
+            startAsForeground("Preparing conversion…", 0, true)
+            acquireWakeLock()
+            worker = lifecycleScope.launch { processQueue(startId) }
         }
         return Service.START_NOT_STICKY
     }
 
-    private suspend fun processQueue() {
+    private suspend fun processQueue(processedStartId: Int) {
         try {
+            container.awaitInitialized()
             while (true) {
                 val entity = container.repository.nextQueued() ?: break
                 val job = entity.toDomain()
@@ -75,25 +106,22 @@ class ConversionService : LifecycleService() {
                 }
                 currentPending = pending
                 val temporary = container.outputs.temporaryFile(job.id)
-                val request = TranscodeRequest(job.sourceUri, temporary, probe, ExportSpec.forProbe(probe))
-                val outcome = try {
-                    container.transcoder.transcode(request) { progress ->
-                        container.repository.updateProgress(job.id, progress.percent)
-                        startAsForeground("Converting ${job.displayName}", progress.percent, false)
-                    }
-                } catch (_: CancellationException) {
-                    TranscodeOutcome.Failure(
-                        TranscodeFailure(FailureCode.CANCELED, "Conversion canceled."),
-                    )
+                currentTemporary = temporary
+                val request = TranscodeRequest(job.sourceUri.toString(), temporary, probe, ExportSpec.forProbe(probe))
+                val outcome = container.transcoder.transcode(request) { progress ->
+                    container.repository.updateProgress(job.id, progress.percent)
+                    updateForegroundNotification("Converting ${job.displayName}", progress.percent)
                 }
                 when (outcome) {
                     is TranscodeOutcome.Success -> {
                         container.outputs.publish(pending, temporary).fold(
                             onSuccess = { outputUri ->
+                                currentPending = null
                                 container.repository.markCompleted(job.id, outputUri)
                                 showCompleted(job.displayName, outputUri)
                             },
                             onFailure = { error ->
+                                currentPending = null
                                 container.repository.markFailure(
                                     job.id,
                                     TranscodeFailure(FailureCode.IO, "Could not save the converted video.", error.message),
@@ -103,93 +131,137 @@ class ConversionService : LifecycleService() {
                     }
                     is TranscodeOutcome.Failure -> {
                         container.outputs.delete(pending.uri)
+                        currentPending = null
                         container.repository.markFailure(job.id, outcome.failure)
                     }
                 }
                 temporary.delete()
+                currentTemporary = null
                 currentPending = null
                 currentJobId = null
             }
+        } catch (cancellation: CancellationException) {
+            withContext(NonCancellable) {
+                currentJobId?.let { id ->
+                    container.repository.markFailure(
+                        id,
+                        terminalFailure ?: TranscodeFailure(FailureCode.CANCELED, "Conversion canceled."),
+                    )
+                }
+            }
+        } catch (error: Throwable) {
+            withContext(NonCancellable) {
+                currentJobId?.let { id ->
+                    container.repository.markFailure(
+                        id,
+                        TranscodeFailure(
+                            FailureCode.ENGINE_ERROR,
+                            "The conversion service stopped unexpectedly.",
+                            error::class.java.simpleName + ": " + error.message.orEmpty(),
+                        ),
+                    )
+                }
+            }
         } finally {
-            currentPending?.let { container.outputs.delete(it.uri) }
-            currentPending = null
-            currentJobId = null
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            withContext(NonCancellable) {
+                currentPending?.let { container.outputs.delete(it.uri) }
+                currentTemporary?.delete()
+                currentPending = null
+                currentTemporary = null
+                currentJobId = null
+            }
+            worker = null
+            if (terminalFailure == null && lastStartId != processedStartId) {
+                worker = lifecycleScope.launch { processQueue(lastStartId) }
+            } else {
+                releaseWakeLock()
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelfResult(lastStartId)
+                terminalFailure = null
+            }
         }
     }
 
-    private fun cancelCurrent() {
+    private fun cancelCurrent(failure: TranscodeFailure) {
+        terminalFailure = failure
         container.transcoder.cancel()
-        worker?.cancel()
-        worker = null
-        lifecycleScope.launch {
-            currentJobId?.let {
-                container.repository.markFailure(
-                    it,
-                    TranscodeFailure(FailureCode.CANCELED, "Conversion canceled."),
-                )
+        val activeWorker = worker
+        if (activeWorker?.isActive == true) {
+            activeWorker.cancel()
+        } else {
+            lifecycleScope.launch {
+                withContext(NonCancellable) {
+                    currentPending?.let { container.outputs.delete(it.uri) }
+                    currentTemporary?.delete()
+                }
+                releaseWakeLock()
+                ServiceCompat.stopForeground(this@ConversionService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelfResult(lastStartId)
             }
-            currentPending?.let { container.outputs.delete(it.uri) }
-            currentJobId = null
-            currentPending = null
-            ServiceCompat.stopForeground(this@ConversionService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        currentJobId?.let { id ->
-            lifecycleScope.launch {
-                container.repository.markFailure(
-                    id,
-                    TranscodeFailure(
-                        FailureCode.ENGINE_ERROR,
-                        "Android's daily media-processing time limit was reached. Try again later.",
-                    ),
-                )
-            }
-        }
-        cancelCurrent()
+        cancelCurrent(
+            TranscodeFailure(
+                FailureCode.ENGINE_ERROR,
+                "Android's daily media-processing time limit was reached. Try again later.",
+            ),
+        )
     }
 
     private fun startAsForeground(label: String, progress: Int, indeterminate: Boolean) {
         val notification = conversionNotification(label, progress, indeterminate)
-        // AndroidX Core 1.18 masks out the API 35 mediaProcessing bit. Asking the
-        // framework to use the manifest-declared type avoids silently passing TYPE_NONE.
+        val foregroundType = if (Build.VERSION.SDK_INT >= 35) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
         startForeground(
             FOREGROUND_NOTIFICATION_ID,
             notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST,
+            foregroundType,
+        )
+    }
+
+    private fun updateForegroundNotification(label: String, progress: Int) {
+        getSystemService(NotificationManager::class.java).notify(
+            FOREGROUND_NOTIFICATION_ID,
+            conversionNotification(label, progress, false),
         )
     }
 
     private fun conversionNotification(label: String, progress: Int, indeterminate: Boolean): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val cancelIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, ConversionService::class.java).setAction(ACTION_CANCEL),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Camera Share Converter")
             .setContentText(label)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .setContentIntent(openIntent)
+            .setContentIntent(openAppIntent)
             .setProgress(100, progress, indeterminate)
             .addAction(0, "Cancel", cancelIntent)
             .build()
     }
 
-    private fun showCompleted(name: String, outputUri: android.net.Uri) {
+    private fun acquireWakeLock() {
+        val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:conversion")
+            .apply { setReferenceCounted(false) }
+            .also { wakeLock = it }
+        if (!lock.isHeld) lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.takeIf { it.isHeld }?.release()
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun showCompleted(name: String, outputUri: Uri) {
         val manager = getSystemService(NotificationManager::class.java)
         val open = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(outputUri, "video/mp4")
@@ -245,5 +317,6 @@ class ConversionService : LifecycleService() {
         const val ACTION_START = "dev.foksa.camerashareconverter.START"
         const val ACTION_CANCEL = "dev.foksa.camerashareconverter.CANCEL"
         private const val CHANNEL_ID = "video_conversions"
+        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1_000L
     }
 }

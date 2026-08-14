@@ -1,34 +1,17 @@
-package dev.foksa.camerashareconverter
+package dev.foksa.camerashareconverter.transcoder
 
 import android.net.Uri
-import androidx.test.ext.junit.runners.AndroidJUnit4
-import dev.foksa.camerashareconverter.transcoder.ChromaSampling
-import dev.foksa.camerashareconverter.transcoder.ExportSpec
-import dev.foksa.camerashareconverter.transcoder.FailureCode
-import dev.foksa.camerashareconverter.transcoder.HybridTranscoder
-import dev.foksa.camerashareconverter.transcoder.MediaProbe
-import dev.foksa.camerashareconverter.transcoder.NativeMediaBridge
-import dev.foksa.camerashareconverter.transcoder.TranscodeEngine
-import dev.foksa.camerashareconverter.transcoder.TranscodeFailure
-import dev.foksa.camerashareconverter.transcoder.TranscodeOutcome
-import dev.foksa.camerashareconverter.transcoder.TranscodeProgress
-import dev.foksa.camerashareconverter.transcoder.TranscodeRequest
-import dev.foksa.camerashareconverter.transcoder.TranscodeResult
-import dev.foksa.camerashareconverter.transcoder.TransferCharacteristic
-import dev.foksa.camerashareconverter.transcoder.VideoCodec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
 import java.io.File
 
-@RunWith(AndroidJUnit4::class)
 class HybridTranscoderRouteTest {
     @Test
-    fun forceNativeRouteFor422Input() = runBlocking {
-        val hardware = FakeEngine(canHandleInput = false, success = false)
-        val native = FakeNative(success = true)
+    fun `422 input routes directly to native engine`() = runBlocking {
+        val hardware = FakeEngine(canHandleInput = false, failureCode = FailureCode.ENGINE_ERROR)
+        val native = FakeNative(succeeds = true)
 
         val outcome = HybridTranscoder(hardware, native).transcode(
             request(ChromaSampling.YUV422),
@@ -40,15 +23,27 @@ class HybridTranscoderRouteTest {
     }
 
     @Test
-    fun hardwareFailureFallsBackToNativeRoute() = runBlocking {
-        val hardware = FakeEngine(canHandleInput = true, success = false)
-        val native = FakeNative(success = true)
+    fun `hardware engine failure falls back to native engine`() = runBlocking {
+        val hardware = FakeEngine(canHandleInput = true, failureCode = FailureCode.ENGINE_ERROR)
+        val native = FakeNative(succeeds = true)
 
         val outcome = HybridTranscoder(hardware, native).transcode(request()) {}
 
         assertTrue(outcome is TranscodeOutcome.Success)
         assertTrue(hardware.called)
         assertTrue(native.called)
+    }
+
+    @Test
+    fun `non recoverable hardware failure does not run native engine`() = runBlocking {
+        val hardware = FakeEngine(canHandleInput = true, failureCode = FailureCode.INSUFFICIENT_STORAGE)
+        val native = FakeNative(succeeds = true)
+
+        val outcome = HybridTranscoder(hardware, native).transcode(request()) {}
+
+        assertTrue(outcome is TranscodeOutcome.Failure)
+        assertTrue(hardware.called)
+        assertFalse(native.called)
     }
 
     private fun request(chroma: ChromaSampling = ChromaSampling.YUV420): TranscodeRequest {
@@ -71,31 +66,37 @@ class HybridTranscoderRouteTest {
             creationTimeEpochMs = null,
             sourceBitrate = null,
         )
-        return TranscodeRequest(Uri.EMPTY, File("output.mp4"), probe, ExportSpec.forProbe(probe))
+        return TranscodeRequest("content://test/input", File("output.mp4"), probe, ExportSpec.forProbe(probe))
     }
 
     private open class FakeEngine(
         private val canHandleInput: Boolean,
-        private val success: Boolean,
+        private val failureCode: FailureCode,
+        private val succeeds: Boolean = false,
     ) : TranscodeEngine {
         override val name = "fake"
         var called = false
+
         override fun canHandle(probe: MediaProbe) = canHandleInput
+
         override suspend fun transcode(
             request: TranscodeRequest,
             onProgress: suspend (TranscodeProgress) -> Unit,
         ): TranscodeOutcome {
             called = true
-            return if (success) {
+            return if (succeeds) {
                 TranscodeOutcome.Success(TranscodeResult(name, request.outputFile))
             } else {
-                TranscodeOutcome.Failure(TranscodeFailure(FailureCode.ENGINE_ERROR, "failed"))
+                TranscodeOutcome.Failure(TranscodeFailure(failureCode, "failed"))
             }
         }
+
         override fun cancel() = Unit
     }
 
-    private class FakeNative(success: Boolean) : FakeEngine(false, success), NativeMediaBridge {
+    private class FakeNative(succeeds: Boolean) :
+        FakeEngine(canHandleInput = false, failureCode = FailureCode.ENGINE_ERROR, succeeds = succeeds),
+        NativeMediaBridge {
         override val isAvailable = true
         override fun canHandle(probe: MediaProbe) = true
         override suspend fun probe(uri: Uri): MediaProbe? = null

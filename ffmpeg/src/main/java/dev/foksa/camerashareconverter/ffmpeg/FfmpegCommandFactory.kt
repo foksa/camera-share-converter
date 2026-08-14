@@ -23,9 +23,9 @@ internal object FfmpegCommandFactory {
         }.joinToString(",")
 
         return buildList {
-            addAll(listOf("-hide_banner", "-nostdin", "-y", "-loglevel", "info"))
+            addAll(listOf("-hide_banner", "-nostdin", "-y", "-loglevel", "warning"))
             addAll(listOf("-autorotate", "-i", input))
-            addAll(listOf("-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "0"))
+            addAll(listOf("-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1"))
             addAll(listOf("-sn", "-dn", "-vf", filters))
             addAll(listOf("-c:v", "h264_mediacodec", "-profile:v", profile))
             addAll(listOf("-level:v", if (spec.frameRate > 30.001) "4.2" else "4.0"))
@@ -34,18 +34,39 @@ internal object FfmpegCommandFactory {
             addAll(listOf("-bf", "0", "-tag:v", "avc1", "-fps_mode", "cfr"))
             addAll(listOf("-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"))
 
-            if (probe.audioCodec != null) {
-                val pan = if ((probe.audioChannels ?: 2) <= 1) {
-                    "pan=stereo|c0=c0|c1=c0"
-                } else {
-                    "pan=stereo|c0=c0|c1=c1"
-                }
-                addAll(listOf("-af", "$pan,aresample=${spec.audioSampleRate}"))
-                addAll(listOf("-c:a", "aac", "-profile:a", "aac_low"))
-                addAll(listOf("-b:a", spec.audioBitrate.toString(), "-ar", spec.audioSampleRate.toString(), "-ac", "2"))
+            val pan = if ((probe.audioChannels ?: 2) <= 1) {
+                "pan=stereo|c0=c0|c1=c0"
+            } else {
+                "pan=stereo|c0=c0|c1=c1"
             }
+            addAll(listOf("-af", "$pan,aresample=${spec.audioSampleRate}"))
+            addAll(listOf("-c:a", "aac", "-profile:a", "aac_low"))
+            addAll(listOf("-b:a", spec.audioBitrate.toString(), "-ar", spec.audioSampleRate.toString(), "-ac", "2"))
 
-            addAll(listOf("-metadata:s:v:0", "rotate=0", "-movflags", "+faststart+use_metadata_tags", "-f", "mp4", output))
+            addAll(listOf("-movflags", "+faststart", "-f", "mp4", output))
+        }.toTypedArray()
+    }
+
+    fun buildThumbnail(
+        input: String,
+        output: String,
+        probe: MediaProbe,
+        positionMs: Long,
+    ): Array<String> {
+        val filters = buildList {
+            if (probe.interlaced) add("bwdif=mode=send_frame:parity=auto:deint=interlaced")
+            add("scale=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos")
+            add("format=yuvj420p")
+        }.joinToString(",")
+
+        return buildList {
+            addAll(listOf("-hide_banner", "-nostdin", "-y", "-loglevel", "error"))
+            add("-autorotate")
+            if (positionMs > 0L) addAll(listOf("-ss", decimal(positionMs / 1000.0)))
+            addAll(listOf("-i", input, "-map", "0:v:0"))
+            addAll(listOf("-an", "-sn", "-dn", "-vf", filters))
+            addAll(listOf("-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3"))
+            addAll(listOf("-f", "image2", output))
         }.toTypedArray()
     }
 

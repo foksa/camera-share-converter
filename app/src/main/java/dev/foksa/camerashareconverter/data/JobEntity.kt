@@ -52,17 +52,16 @@ fun JobEntity.toDomain(): ConversionJob = ConversionJob(
     state = enumOrDefault(state, JobState.FAILED),
     progress = progress,
     outputUri = outputUri?.toUri(),
-    error = errorMessage?.let {
+    error = errorCode?.let { code ->
         TranscodeFailure(
-            errorCode?.let { code -> enumOrDefault(code, FailureCode.ENGINE_ERROR) }
-                ?: FailureCode.ENGINE_ERROR,
-            it,
+            enumOrDefault(code, FailureCode.ENGINE_ERROR),
+            errorMessage ?: "Conversion failed.",
             errorDetail,
         )
     },
-    probe = codec?.let {
+    probe = if (codec != null || width != null || transfer != null) {
         MediaProbe(
-            codec = enumOrDefault(it, VideoCodec.OTHER),
+            codec = codec?.let { enumOrDefault(it, VideoCodec.OTHER) } ?: VideoCodec.OTHER,
             codecLabel = codecLabel ?: "Unknown",
             profileLabel = profileLabel ?: "Unknown",
             width = width ?: 0,
@@ -83,11 +82,18 @@ fun JobEntity.toDomain(): ConversionJob = ConversionJob(
             sourceBitrate = sourceBitrate,
             interlaced = interlaced ?: false,
         )
+    } else {
+        null
     },
 )
 
 fun JobEntity.withProbe(probe: MediaProbe, newState: JobState): JobEntity = copy(
     state = newState.name,
+    progress = 0,
+    outputUri = null,
+    errorCode = null,
+    errorMessage = null,
+    errorDetail = null,
     codec = probe.codec.name,
     codecLabel = probe.codecLabel,
     profileLabel = probe.profileLabel,
