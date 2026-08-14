@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="ffmpeg_license" type="raw">@raw/license</item>
+    <item name="cpu_features_license" type="raw">@raw/license_cpu_features</item>
+    <item name="ffmpeg_source_offer" type="raw">@raw/source</item>
+</resources>

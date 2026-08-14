@@ -104,13 +104,21 @@ class CameraShareViewModel(application: Application) : AndroidViewModel(applicat
 
     val nativeDecoderAvailable: Boolean get() = container.nativeBridge.isAvailable
 
+    val thumbnailVersions = container.thumbnails.versions
+
+    fun thumbnailPath(jobId: String): String = container.thumbnails.fileFor(jobId).absolutePath
+
     fun addVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch { repository.addAndAnalyze(uris) }
+        viewModelScope.launch {
+            container.awaitInitialized()
+            repository.addAndAnalyze(uris)
+        }
     }
 
     fun retry(id: String, start: () -> Unit) {
         viewModelScope.launch {
+            container.awaitInitialized()
             repository.retry(id)
             start()
         }
@@ -118,12 +126,14 @@ class CameraShareViewModel(application: Application) : AndroidViewModel(applicat
 
     fun remove(id: String) {
         viewModelScope.launch {
+            container.awaitInitialized()
             repository.remove(id)?.let(notifications::cancelCompletedNotification)
         }
     }
 
     fun clearFinished() {
         viewModelScope.launch {
+            container.awaitInitialized()
             repository.clearFinished()
             notifications.cancelAllCompletedNotifications()
         }

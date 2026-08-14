@@ -15,6 +15,12 @@ interface JobDao {
     @Query("SELECT * FROM conversion_jobs WHERE id = :id")
     suspend fun get(id: String): JobEntity?
 
+    @Query("SELECT id FROM conversion_jobs")
+    suspend fun allIds(): List<String>
+
+    @Query("SELECT id FROM conversion_jobs WHERE state IN ('COMPLETED', 'CANCELED', 'FAILED', 'INTERRUPTED', 'ALREADY_COMPATIBLE')")
+    suspend fun finishedIds(): List<String>
+
     @Query("SELECT * FROM conversion_jobs WHERE state = 'QUEUED' ORDER BY createdAtEpochMs ASC LIMIT 1")
     suspend fun nextQueued(): JobEntity?
 
@@ -23,6 +29,35 @@ interface JobDao {
 
     @Update
     suspend fun update(job: JobEntity)
+
+    @Query("UPDATE conversion_jobs SET state = :state, progress = 0, updatedAtEpochMs = :now WHERE id = :id")
+    suspend fun markConverting(id: String, state: String, now: Long)
+
+    @Query(
+        "UPDATE conversion_jobs SET progress = :progress, updatedAtEpochMs = :now " +
+            "WHERE id = :id AND state = :convertingState",
+    )
+    suspend fun updateProgress(id: String, progress: Int, now: Long, convertingState: String)
+
+    @Query(
+        "UPDATE conversion_jobs SET state = :state, progress = 100, outputUri = :outputUri, " +
+            "errorCode = NULL, errorMessage = NULL, errorDetail = NULL, updatedAtEpochMs = :now WHERE id = :id",
+    )
+    suspend fun markCompleted(id: String, state: String, outputUri: String, now: Long)
+
+    @Query(
+        "UPDATE conversion_jobs SET state = :state, progress = 0, outputUri = NULL, " +
+            "errorCode = :errorCode, errorMessage = :errorMessage, errorDetail = :errorDetail, " +
+            "updatedAtEpochMs = :now WHERE id = :id",
+    )
+    suspend fun markFailure(
+        id: String,
+        state: String,
+        errorCode: String,
+        errorMessage: String,
+        errorDetail: String?,
+        now: Long,
+    )
 
     @Query(
         "UPDATE conversion_jobs SET state = 'INTERRUPTED', errorCode = 'ENGINE_ERROR', " +
@@ -37,4 +72,3 @@ interface JobDao {
     @Query("DELETE FROM conversion_jobs WHERE state IN ('COMPLETED', 'CANCELED', 'FAILED', 'INTERRUPTED', 'ALREADY_COMPATIBLE')")
     suspend fun clearFinished()
 }
-

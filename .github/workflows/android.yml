@@ -1,0 +1,30 @@
+name: Android CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Unit tests, lint, and release build
+        run: ./gradlew :transcoder:testDebugUnitTest :ffmpeg:testDebugUnitTest :app:lintDebug :app:bundleRelease
+      - name: Verify release legal notices
+        run: |
+          unzip -Z1 app/build/outputs/bundle/release/app-release.aab | grep -Fx base/res/raw/license.txt
+          unzip -Z1 app/build/outputs/bundle/release/app-release.aab | grep -Fx base/res/raw/license_cpu_features.txt
+          unzip -Z1 app/build/outputs/bundle/release/app-release.aab | grep -Fx base/res/raw/source.txt
+          unzip -Z1 app/build/outputs/bundle/release/app-release.aab | grep -Fx base/assets/legal/GPL-3.0.txt

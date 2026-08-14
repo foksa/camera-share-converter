@@ -6,7 +6,6 @@ import dev.foksa.camerashareconverter.transcoder.MediaProbe
 import dev.foksa.camerashareconverter.transcoder.TransferCharacteristic
 import dev.foksa.camerashareconverter.transcoder.VideoCodec
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,7 +23,10 @@ class FfmpegCommandFactoryTest {
         assertOption(arguments, "-profile:a", "aac_low")
         assertOption(arguments, "-ar", "48000")
         assertOption(arguments, "-ac", "2")
-        assertOption(arguments, "-movflags", "+faststart+use_metadata_tags")
+        assertOption(arguments, "-movflags", "+faststart")
+        assertOption(arguments, "-loglevel", "warning")
+        assertOption(arguments, "-map_metadata", "-1")
+        assertOption(arguments, "-map_metadata:s:v:0", "-1")
         assertEquals("-i", arguments[arguments.indexOf("-autorotate") + 1])
         assertTrue(option(arguments, "-vf").contains("colorspace=all=bt709"))
         assertTrue(option(arguments, "-vf").contains("format=yuv420p:dither=fsb"))
@@ -40,19 +42,37 @@ class FfmpegCommandFactoryTest {
     }
 
     @Test
-    fun duplicatesMonoAndOmitsAudioOptionsForSilentInput() {
+    fun duplicatesMonoAndKeepsOptionalAudioEncodingConfigured() {
         val mono = command(probe(audioChannels = 1))
         assertEquals("pan=stereo|c0=c0|c1=c0,aresample=48000", option(mono, "-af"))
 
         val silent = command(probe(audioCodec = null, audioChannels = null))
-        assertFalse(silent.contains("-af"))
-        assertFalse(silent.contains("-c:a"))
+        assertTrue(silent.contains("-af"))
+        assertTrue(silent.contains("-c:a"))
     }
 
     @Test
     fun acceptsProfileAsAControlledRetryParameter() {
         val arguments = command(probe(), profile = "baseline")
         assertOption(arguments, "-profile:v", "baseline")
+    }
+
+    @Test
+    fun buildsSeekedDeinterlacedJpegThumbnail() {
+        val arguments = FfmpegCommandFactory.buildThumbnail(
+            input = "ffkitsaf:42",
+            output = "/tmp/thumbnail.pending",
+            probe = probe(interlaced = true),
+            positionMs = 1_250,
+        )
+
+        assertOption(arguments, "-ss", "1.25")
+        assertOption(arguments, "-c:v", "mjpeg")
+        assertOption(arguments, "-q:v", "3")
+        assertOption(arguments, "-f", "image2")
+        assertTrue(option(arguments, "-vf").startsWith("bwdif="))
+        assertTrue(option(arguments, "-vf").contains("force_original_aspect_ratio=decrease"))
+        assertEquals("/tmp/thumbnail.pending", arguments.last())
     }
 
     private fun command(

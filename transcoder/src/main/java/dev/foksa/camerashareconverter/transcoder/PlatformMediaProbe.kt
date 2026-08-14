@@ -16,11 +16,19 @@ class PlatformMediaProbe(private val context: Context) {
                 extractor.setDataSource(context, uri, emptyMap())
                 var video: MediaFormat? = null
                 var audio: MediaFormat? = null
+                var videoTrack = -1
+                var audioTrack = -1
                 for (index in 0 until extractor.trackCount) {
                     val format = extractor.getTrackFormat(index)
                     when {
-                        format.string(MediaFormat.KEY_MIME)?.startsWith("video/") == true && video == null -> video = format
-                        format.string(MediaFormat.KEY_MIME)?.startsWith("audio/") == true && audio == null -> audio = format
+                        format.string(MediaFormat.KEY_MIME)?.startsWith("video/") == true && video == null -> {
+                            video = format
+                            videoTrack = index
+                        }
+                        format.string(MediaFormat.KEY_MIME)?.startsWith("audio/") == true && audio == null -> {
+                            audio = format
+                            audioTrack = index
+                        }
                     }
                 }
                 val videoFormat = requireNotNull(video) { "The selected file does not contain a video track." }
@@ -48,7 +56,7 @@ class PlatformMediaProbe(private val context: Context) {
                     bitDepth = bitDepth,
                     chromaSampling = chromaSampling(mime, profile),
                     transfer = transfer,
-                    encrypted = false,
+                    encrypted = isEncrypted(extractor, videoTrack, audioTrack),
                     audioCodec = audio?.string(MediaFormat.KEY_MIME),
                     audioChannels = audio?.integer(MediaFormat.KEY_CHANNEL_COUNT),
                     audioSampleRate = audio?.integer(MediaFormat.KEY_SAMPLE_RATE),
@@ -62,10 +70,11 @@ class PlatformMediaProbe(private val context: Context) {
     }
 
     private fun transfer(format: MediaFormat, mime: String, profile: Int?): TransferCharacteristic {
-        return when (format.integer(MediaFormat.KEY_COLOR_TRANSFER)) {
+        val transfer = when (format.integer(MediaFormat.KEY_COLOR_TRANSFER)) {
             MediaFormat.COLOR_TRANSFER_HLG -> TransferCharacteristic.HLG
             MediaFormat.COLOR_TRANSFER_ST2084 -> TransferCharacteristic.PQ
-            MediaFormat.COLOR_TRANSFER_SDR_VIDEO, MediaFormat.COLOR_TRANSFER_LINEAR -> TransferCharacteristic.BT709
+            MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> TransferCharacteristic.BT709
+            MediaFormat.COLOR_TRANSFER_LINEAR -> TransferCharacteristic.UNKNOWN
             else -> if (mime == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION) {
                 TransferCharacteristic.DOLBY_VISION
             } else if (profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
@@ -76,7 +85,26 @@ class PlatformMediaProbe(private val context: Context) {
                 TransferCharacteristic.UNKNOWN
             }
         }
+        return if (transfer == TransferCharacteristic.BT709 &&
+            format.integer(MediaFormat.KEY_COLOR_STANDARD) == MediaFormat.COLOR_STANDARD_BT2020
+        ) {
+            TransferCharacteristic.BT2020_SDR
+        } else {
+            transfer
+        }
     }
+
+    private fun isEncrypted(extractor: MediaExtractor, vararg tracks: Int): Boolean = tracks
+        .filter { it >= 0 }
+        .any { track ->
+            extractor.selectTrack(track)
+            try {
+                val sampleFlags = extractor.sampleFlags
+                sampleFlags >= 0 && sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED != 0
+            } finally {
+                extractor.unselectTrack(track)
+            }
+        }
 
     private fun bitDepth(mime: String, profile: Int?): Int? = when {
         mime == MediaFormat.MIMETYPE_VIDEO_HEVC && profile in setOf(
@@ -92,7 +120,13 @@ class PlatformMediaProbe(private val context: Context) {
     private fun chromaSampling(mime: String, profile: Int?): ChromaSampling = when {
         mime == MediaFormat.MIMETYPE_VIDEO_AVC && profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh422 -> ChromaSampling.YUV422
         mime == MediaFormat.MIMETYPE_VIDEO_AVC && profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444 -> ChromaSampling.YUV444
-        profile != null -> ChromaSampling.YUV420
+        mime == MediaFormat.MIMETYPE_VIDEO_AVC && profile != null -> ChromaSampling.YUV420
+        mime == MediaFormat.MIMETYPE_VIDEO_HEVC && profile in setOf(
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus,
+        ) -> ChromaSampling.YUV420
         else -> ChromaSampling.UNKNOWN
     }
 
@@ -124,4 +158,3 @@ class PlatformMediaProbe(private val context: Context) {
     private fun MediaFormat.long(key: String): Long? = if (containsKey(key)) getLong(key) else null
     private fun MediaFormat.number(key: String): Number? = if (containsKey(key)) getNumber(key) else null
 }
-

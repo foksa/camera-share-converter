@@ -20,4 +20,4 @@ FFmpegKitNext includes Google's `cpu_features` library under the Apache License 
 
 - Source: https://github.com/arthenica/cpu_features/tree/81d13c49649f0714dd41fb56bb246398b6584085
 
-The AAR also contains the applicable LGPL, source, and cpu_features license notices in `res/raw`. AndroidX, Kotlin, and other Maven dependencies retain their respective licenses; Gradle dependency metadata is the authoritative version record for those components.
+The release bundle retains the AAR's LGPL, corresponding-source, and cpu_features notices in `res/raw`, includes the GNU GPLv3 text required by LGPLv3, and exposes all of them from the in-app About dialog. AndroidX, Kotlin, and other Maven dependencies retain their respective licenses; Gradle dependency metadata is the authoritative version record for those components.

@@ -2,6 +2,7 @@ package dev.foksa.camerashareconverter.transcoder
 
 import android.net.Uri
 import java.io.File
+import kotlin.math.roundToInt
 
 enum class VideoCodec { H264, HEVC, OTHER }
 
@@ -14,10 +15,12 @@ enum class ChromaSampling(val label: String) {
 
 enum class TransferCharacteristic {
     BT709,
+    BT2020_SDR,
     HLG,
     PQ,
     DOLBY_VISION,
     LOG,
+    UNVERIFIED,
     UNKNOWN,
 }
 
@@ -52,6 +55,8 @@ data class MediaProbe(
             transfer == TransferCharacteristic.PQ -> "HDR10/PQ needs tone mapping, which is not available in this version."
             transfer == TransferCharacteristic.DOLBY_VISION -> "Dolby Vision is not supported."
             transfer == TransferCharacteristic.LOG -> "Log footage needs a camera-specific color transform, which is not available in this version."
+            transfer == TransferCharacteristic.BT2020_SDR -> "BT.2020 SDR needs gamut mapping, which is not available in this version."
+            transfer == TransferCharacteristic.UNVERIFIED -> "Android could not verify this video's color transfer. Install the decoder pack or choose another clip."
             else -> null
         }
 }
@@ -64,18 +69,15 @@ data class ExportSpec(
     val audioBitrate: Int = 192_000,
     val audioSampleRate: Int = 48_000,
     val audioChannels: Int = 2,
-    val videoMimeType: String = "video/avc",
-    val audioMimeType: String = "audio/mp4a-latm",
 ) {
     companion object {
         fun forProbe(probe: MediaProbe): ExportSpec {
             val sourceWidth = probe.displayWidth.coerceAtLeast(2)
             val sourceHeight = probe.displayHeight.coerceAtLeast(2)
             val scale = minOf(1.0, 1920.0 / sourceWidth, 1080.0 / sourceHeight)
-            val width = even((sourceWidth * scale).toInt()).coerceAtLeast(2)
-            val height = even((sourceHeight * scale).toInt()).coerceAtLeast(2)
+            val width = even(sourceWidth * scale).coerceAtLeast(2)
+            val height = even(sourceHeight * scale).coerceAtLeast(2)
             val outputFrameRate = when {
-                probe.frameRate > 110.0 -> probe.frameRate / 2.0
                 probe.frameRate > 60.0 -> probe.frameRate / 2.0
                 probe.frameRate > 0.0 -> probe.frameRate
                 else -> 30.0
@@ -88,7 +90,7 @@ data class ExportSpec(
             )
         }
 
-        private fun even(value: Int): Int = value and 1.inv()
+        private fun even(value: Double): Int = (value / 2.0).roundToInt() * 2
     }
 }
 
@@ -138,10 +140,17 @@ data class TranscodeFailure(
 )
 
 data class TranscodeRequest(
-    val inputUri: Uri,
+    val inputUri: String,
     val outputFile: File,
     val probe: MediaProbe,
     val spec: ExportSpec,
+)
+
+data class ThumbnailRequest(
+    val inputUri: Uri,
+    val outputFile: File,
+    val probe: MediaProbe,
+    val positionMs: Long,
 )
 
 data class TranscodeResult(
@@ -154,6 +163,12 @@ sealed interface TranscodeOutcome {
     data class Failure(val failure: TranscodeFailure) : TranscodeOutcome
 }
 
+/**
+ * Converts into [TranscodeRequest.outputFile]. Implementations own that file until success and
+ * delete partial output on failure or cancellation. [cancel] must make an active [transcode]
+ * return [FailureCode.CANCELED]. Progress is ordered and callback failures are returned as an
+ * engine failure rather than escaping the sealed outcome API.
+ */
 interface TranscodeEngine {
     val name: String
     fun canHandle(probe: MediaProbe): Boolean
@@ -169,19 +184,21 @@ interface NativeMediaBridge : TranscodeEngine {
     suspend fun probe(uri: Uri): MediaProbe?
 }
 
+interface ThumbnailGenerator {
+    val isAvailable: Boolean
+    suspend fun generateThumbnail(request: ThumbnailRequest): Result<File>
+}
+
 fun MediaProbe.isAlreadyCompatible(): Boolean =
-    codec == VideoCodec.H264 &&
+    rejectionReason == null &&
+        transfer == TransferCharacteristic.BT709 &&
+        codec == VideoCodec.H264 &&
         bitDepth == 8 &&
         chromaSampling == ChromaSampling.YUV420 &&
         displayWidth <= 1920 &&
         displayHeight <= 1080 &&
         frameRate > 0.0 &&
         frameRate <= 60.01 &&
-        transfer != TransferCharacteristic.HLG &&
-        transfer != TransferCharacteristic.PQ &&
-        transfer != TransferCharacteristic.DOLBY_VISION &&
-        transfer != TransferCharacteristic.LOG &&
-        !encrypted &&
         (audioCodec == null || (
             audioCodec.contains("aac", ignoreCase = true) &&
                 (audioChannels ?: 0) in 1..2 &&

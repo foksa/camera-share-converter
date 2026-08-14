@@ -21,6 +21,8 @@ Validate every success with `test-fixtures/validate_output.sh`, then play it thr
 - Repeated source names become `_share_1080p.mp4`, `_share_1080p_2.mp4`, and so on.
 - Denying notification permission still allows the foreground task under Android's system behavior and leaves in-app progress visible.
 - Android 15+ media-processing timeout stops safely and leaves no partial output.
+- Android 13 and 14 use the `dataSync` foreground-service fallback; Android 15+ uses `mediaProcessing`.
+- Verify the foreground service starts and cancellation is recorded on one API 33 or 34 device before release.
 
 ## Private A6700 clips
 

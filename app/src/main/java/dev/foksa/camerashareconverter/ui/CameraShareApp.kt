@@ -1,10 +1,17 @@
 package dev.foksa.camerashareconverter.ui
 
+import android.graphics.BitmapFactory
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +19,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,28 +52,35 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.foksa.camerashareconverter.CameraShareViewModel
+import dev.foksa.camerashareconverter.R
 import dev.foksa.camerashareconverter.transcoder.ConversionJob
 import dev.foksa.camerashareconverter.transcoder.ExportSpec
 import dev.foksa.camerashareconverter.transcoder.JobState
 import dev.foksa.camerashareconverter.transcoder.estimatedOutputBytes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,16 +93,15 @@ fun CameraShareApp(
     onOpen: (Uri) -> Unit,
 ) {
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
+    val thumbnailVersions by viewModel.thumbnailVersions.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         viewModel.addVideos(it)
     }
-    val snackbar = remember { SnackbarHostState() }
     var showAbout by remember { mutableStateOf(false) }
     val hasQueued = jobs.any { it.state == JobState.QUEUED }
     val isConverting = jobs.any { it.state == JobState.CONVERTING }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {
@@ -112,7 +127,7 @@ fun CameraShareApp(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { picker.launch(arrayOf("video/mp4", "video/quicktime", "video/*")) }) {
+            FloatingActionButton(onClick = { picker.launch(arrayOf("video/*")) }) {
                 Icon(Icons.Default.Add, "Choose videos")
             }
         },
@@ -150,14 +165,14 @@ fun CameraShareApp(
         if (jobs.isEmpty()) {
             EmptyState(
                 modifier = Modifier.padding(padding),
-                choose = { picker.launch(arrayOf("video/mp4", "video/quicktime", "video/*")) },
+                choose = { picker.launch(arrayOf("video/*")) },
             )
         } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp, 12.dp, 16.dp, 104.dp),
+                contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item {
@@ -166,6 +181,8 @@ fun CameraShareApp(
                 items(jobs, key = ConversionJob::id) { job ->
                     JobCard(
                         job = job,
+                        thumbnailPath = viewModel.thumbnailPath(job.id),
+                        thumbnailVersion = thumbnailVersions[job.id] ?: 0L,
                         onShare = onShare,
                         onOpen = onOpen,
                         onRetry = { viewModel.retry(job.id, onStartConversions) },
@@ -235,6 +252,8 @@ private fun PresetCard(nativeAvailable: Boolean) {
 @Composable
 private fun JobCard(
     job: ConversionJob,
+    thumbnailPath: String,
+    thumbnailVersion: Long,
     onShare: (Uri) -> Unit,
     onOpen: (Uri) -> Unit,
     onRetry: () -> Unit,
@@ -265,6 +284,11 @@ private fun JobCard(
                     IconButton(onClick = onRemove) { Icon(Icons.Default.Delete, "Remove") }
                 }
             }
+            JobThumbnail(
+                path = thumbnailPath,
+                version = thumbnailVersion,
+                contentDescription = "Preview of ${job.displayName}",
+            )
             if (job.state == JobState.CONVERTING) {
                 Spacer(Modifier.height(12.dp))
                 LinearProgressIndicator(
@@ -302,6 +326,32 @@ private fun JobCard(
             }
             JobActions(job, onShare, onOpen, onRetry)
         }
+    }
+}
+
+@Composable
+private fun JobThumbnail(
+    path: String,
+    version: Long,
+    contentDescription: String,
+) {
+    val thumbnail by produceState<ImageBitmap?>(null, path, version) {
+        value = withContext(Dispatchers.IO) {
+            BitmapFactory.decodeFile(path)?.asImageBitmap()
+        }
+    }
+    thumbnail?.let { image ->
+        Spacer(Modifier.height(12.dp))
+        Image(
+            bitmap = image,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black),
+        )
     }
 }
 
@@ -364,6 +414,29 @@ private fun MetadataRow(label: String, value: String) {
 
 @Composable
 private fun AboutDialog(nativeAvailable: Boolean, dismiss: () -> Unit) {
+    val context = LocalContext.current
+    var showLicenses by remember { mutableStateOf(false) }
+    if (showLicenses) {
+        val notices = remember(context) { loadLegalNotices(context) }
+        AlertDialog(
+            onDismissRequest = { showLicenses = false },
+            title = { Text("Open-source licenses") },
+            text = {
+                Text(
+                    notices,
+                    modifier = Modifier
+                        .heightIn(max = 560.dp)
+                        .verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicenses = false }) { Text("Back") }
+            },
+        )
+        return
+    }
+
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("About Camera Share Converter") },
@@ -379,8 +452,24 @@ private fun AboutDialog(nativeAvailable: Boolean, dismiss: () -> Unit) {
                 Text("Application source is Apache-2.0. FFmpegKitNext and FFmpeg are LGPL-3.0-or-later. This app is not affiliated with or endorsed by Sony.")
             }
         },
+        dismissButton = {
+            TextButton(onClick = { showLicenses = true }) { Text("Open-source licenses") }
+        },
         confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
     )
+}
+
+private fun loadLegalNotices(context: Context): String {
+    val rawNotices = listOf(
+        R.raw.ffmpeg_license to "FFmpegKitNext and FFmpeg — GNU LGPLv3",
+        R.raw.cpu_features_license to "cpu_features — Apache License 2.0",
+        R.raw.ffmpeg_source_offer to "Corresponding source offer",
+    ).map { (id, heading) ->
+        val text = context.resources.openRawResource(id).bufferedReader().use { it.readText() }
+        "$heading\n\n$text"
+    }
+    val gpl = context.assets.open("legal/GPL-3.0.txt").bufferedReader().use { it.readText() }
+    return (rawNotices + "GNU General Public License v3\n\n$gpl").joinToString("\n\n──────────\n\n")
 }
 
 private fun statusLabel(job: ConversionJob): String = when (job.state) {

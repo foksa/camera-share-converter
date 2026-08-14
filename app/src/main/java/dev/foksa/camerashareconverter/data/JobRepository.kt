@@ -2,30 +2,42 @@ package dev.foksa.camerashareconverter.data
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.core.net.toUri
+import dev.foksa.camerashareconverter.transcoder.ConversionJob
 import dev.foksa.camerashareconverter.transcoder.FailureCode
 import dev.foksa.camerashareconverter.transcoder.JobState
 import dev.foksa.camerashareconverter.transcoder.MediaAnalyzer
+import dev.foksa.camerashareconverter.transcoder.MediaProbe
 import dev.foksa.camerashareconverter.transcoder.TranscodeFailure
 import dev.foksa.camerashareconverter.transcoder.TransferCharacteristic
 import dev.foksa.camerashareconverter.transcoder.isAlreadyCompatible
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 class JobRepository(
     private val context: Context,
     private val dao: JobDao,
     private val analyzer: MediaAnalyzer,
+    private val thumbnails: ThumbnailStore,
+    private val backgroundScope: CoroutineScope,
 ) {
-    val jobs: Flow<List<dev.foksa.camerashareconverter.transcoder.ConversionJob>> =
+    val jobs: Flow<List<ConversionJob>> =
         dao.observeAll().map { entities -> entities.map(JobEntity::toDomain) }
 
     suspend fun recoverInterruptedJobs() {
         dao.markInterrupted(System.currentTimeMillis())
+    }
+
+    suspend fun cleanupOrphanedThumbnails() {
+        thumbnails.cleanupOrphans { dao.allIds().toSet() }
     }
 
     suspend fun addAndAnalyze(uris: List<Uri>) {
@@ -64,103 +76,44 @@ class JobRepository(
                 updatedAtEpochMs = now,
             )
             dao.insert(entity)
-            val analysis = analyzer.analyze(uri)
-            analysis.fold(
-                onSuccess = { probe ->
-                    val state = when {
-                        probe.rejectionReason != null -> JobState.FAILED
-                        probe.isAlreadyCompatible() -> JobState.ALREADY_COMPATIBLE
-                        else -> JobState.QUEUED
-                    }
-                    val updated = entity.withProbe(probe, state).let { probed ->
-                        if (probe.rejectionReason != null) {
-                            probed.copy(
-                                errorCode = rejectionCode(probe).name,
-                                errorMessage = probe.rejectionReason,
-                            )
-                        } else {
-                            probed
-                        }
-                    }
-                    dao.update(updated)
-                },
-                onFailure = { error ->
-                    dao.update(
-                        entity.copy(
-                            state = JobState.FAILED.name,
-                            errorCode = FailureCode.UNSUPPORTED_INPUT.name,
-                            errorMessage = error.message ?: "This file could not be analyzed.",
-                            errorDetail = error.stackTraceToString(),
-                            updatedAtEpochMs = System.currentTimeMillis(),
-                        ),
-                    )
-                },
-            )
+            applyAnalysis(entity, uri)
         }
     }
 
     suspend fun nextQueued(): JobEntity? = dao.nextQueued()
 
-    suspend fun markConverting(id: String) = updateState(id, JobState.CONVERTING, progress = 0)
+    suspend fun markConverting(id: String) =
+        dao.markConverting(id, JobState.CONVERTING.name, System.currentTimeMillis())
 
     suspend fun updateProgress(id: String, progress: Int) {
-        dao.get(id)?.let { entity ->
-            if (entity.state == JobState.CONVERTING.name) {
-                dao.update(
-                    entity.copy(
-                        progress = progress.coerceIn(0, 99),
-                        updatedAtEpochMs = System.currentTimeMillis(),
-                    ),
-                )
-            }
-        }
+        dao.updateProgress(
+            id,
+            progress.coerceIn(0, 99),
+            System.currentTimeMillis(),
+            JobState.CONVERTING.name,
+        )
     }
 
     suspend fun markCompleted(id: String, outputUri: Uri) {
-        dao.get(id)?.let {
-            dao.update(
-                it.copy(
-                    state = JobState.COMPLETED.name,
-                    progress = 100,
-                    outputUri = outputUri.toString(),
-                    errorCode = null,
-                    errorMessage = null,
-                    errorDetail = null,
-                    updatedAtEpochMs = System.currentTimeMillis(),
-                ),
-            )
-        }
+        dao.markCompleted(id, JobState.COMPLETED.name, outputUri.toString(), System.currentTimeMillis())
     }
 
     suspend fun markFailure(id: String, failure: TranscodeFailure) {
-        dao.get(id)?.let {
-            dao.update(
-                it.copy(
-                    state = if (failure.code == FailureCode.CANCELED) JobState.CANCELED.name else JobState.FAILED.name,
-                    progress = 0,
-                    errorCode = failure.code.name,
-                    errorMessage = failure.message,
-                    errorDetail = failure.technicalDetail,
-                    updatedAtEpochMs = System.currentTimeMillis(),
-                ),
-            )
-        }
+        dao.markFailure(
+            id = id,
+            state = if (failure.code == FailureCode.CANCELED) JobState.CANCELED.name else JobState.FAILED.name,
+            errorCode = failure.code.name,
+            errorMessage = failure.message,
+            errorDetail = failure.technicalDetail,
+            now = System.currentTimeMillis(),
+        )
     }
 
     suspend fun retry(id: String) {
         dao.get(id)?.let { entity ->
-            if (entity.codec != null) {
-                dao.update(
-                    entity.copy(
-                        state = JobState.QUEUED.name,
-                        progress = 0,
-                        outputUri = null,
-                        errorCode = null,
-                        errorMessage = null,
-                        errorDetail = null,
-                        updatedAtEpochMs = System.currentTimeMillis(),
-                    ),
-                )
+            val existingProbe = entity.toDomain().probe
+            if (existingProbe != null) {
+                dao.update(analyzedEntity(entity, existingProbe))
             } else {
                 val analyzing = entity.copy(
                     state = JobState.ANALYZING.name,
@@ -171,34 +124,7 @@ class JobRepository(
                     updatedAtEpochMs = System.currentTimeMillis(),
                 )
                 dao.update(analyzing)
-                analyzer.analyze(entity.sourceUri.toUri()).fold(
-                    onSuccess = { probe ->
-                        val state = when {
-                            probe.rejectionReason != null -> JobState.FAILED
-                            probe.isAlreadyCompatible() -> JobState.ALREADY_COMPATIBLE
-                            else -> JobState.QUEUED
-                        }
-                        dao.update(
-                            analyzing.withProbe(probe, state).let { probed ->
-                                if (probe.rejectionReason == null) probed else probed.copy(
-                                    errorCode = rejectionCode(probe).name,
-                                    errorMessage = probe.rejectionReason,
-                                )
-                            },
-                        )
-                    },
-                    onFailure = { error ->
-                        dao.update(
-                            analyzing.copy(
-                                state = JobState.FAILED.name,
-                                errorCode = FailureCode.UNSUPPORTED_INPUT.name,
-                                errorMessage = error.message ?: "This file could not be analyzed.",
-                                errorDetail = error.stackTraceToString(),
-                                updatedAtEpochMs = System.currentTimeMillis(),
-                            ),
-                        )
-                    },
-                )
+                applyAnalysis(analyzing, entity.sourceUri.toUri())
             }
         }
     }
@@ -206,18 +132,47 @@ class JobRepository(
     suspend fun remove(id: String): Uri? {
         val outputUri = dao.get(id)?.outputUri?.toUri()
         dao.delete(id)
+        thumbnails.delete(id)
         return outputUri
     }
-    suspend fun clearFinished() = dao.clearFinished()
 
-    private suspend fun updateState(id: String, state: JobState, progress: Int) {
-        dao.get(id)?.let {
-            dao.update(
-                it.copy(
-                    state = state.name,
-                    progress = progress,
-                    updatedAtEpochMs = System.currentTimeMillis(),
-                ),
+    suspend fun clearFinished() {
+        val ids = dao.finishedIds()
+        dao.clearFinished()
+        thumbnails.delete(ids)
+    }
+
+    private suspend fun applyAnalysis(entity: JobEntity, uri: Uri) {
+        analyzer.analyze(uri).fold(
+            onSuccess = { probe ->
+                dao.update(analyzedEntity(entity, probe))
+                backgroundScope.launch { thumbnails.generate(entity.id, uri, probe) }
+            },
+            onFailure = { error ->
+                Log.w(TAG, "Could not analyze ${entity.id}", error)
+                dao.update(
+                    entity.copy(
+                        state = JobState.FAILED.name,
+                        errorCode = FailureCode.UNSUPPORTED_INPUT.name,
+                        errorMessage = error.message ?: "This file could not be analyzed.",
+                        errorDetail = error::class.java.simpleName,
+                        updatedAtEpochMs = System.currentTimeMillis(),
+                    ),
+                )
+            },
+        )
+    }
+
+    private fun analyzedEntity(entity: JobEntity, probe: MediaProbe): JobEntity {
+        val state = when {
+            probe.rejectionReason != null -> JobState.FAILED
+            probe.isAlreadyCompatible() -> JobState.ALREADY_COMPATIBLE
+            else -> JobState.QUEUED
+        }
+        return entity.withProbe(probe, state).let { probed ->
+            if (probe.rejectionReason == null) probed else probed.copy(
+                errorCode = rejectionCode(probe).name,
+                errorMessage = probe.rejectionReason,
             )
         }
     }
@@ -226,9 +181,9 @@ class JobRepository(
         runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
-        }
+        }.onFailure { Log.w(TAG, "Could not persist read permission for $uri", it) }
     }
 
     private fun displayName(uri: Uri): String {
@@ -249,7 +204,7 @@ class JobRepository(
         return uri.lastPathSegment?.substringAfterLast('/') ?: "video.mp4"
     }
 
-    private fun rejectionCode(probe: dev.foksa.camerashareconverter.transcoder.MediaProbe): FailureCode =
+    private fun rejectionCode(probe: MediaProbe): FailureCode =
         if (probe.transfer in setOf(
                 TransferCharacteristic.HLG,
                 TransferCharacteristic.PQ,
@@ -257,4 +212,8 @@ class JobRepository(
                 TransferCharacteristic.LOG,
             )
         ) FailureCode.HDR_OR_LOG else FailureCode.UNSUPPORTED_INPUT
+
+    private companion object {
+        const val TAG = "JobRepository"
+    }
 }

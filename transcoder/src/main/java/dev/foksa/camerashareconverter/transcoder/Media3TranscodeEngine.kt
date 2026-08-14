@@ -26,7 +26,10 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -37,6 +40,8 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
 
     @Volatile
     private var transformer: Transformer? = null
+    private var activeContinuation: CancellableContinuation<TranscodeOutcome>? = null
+    private var activeOutput: java.io.File? = null
 
     override fun canHandle(probe: MediaProbe): Boolean =
         probe.rejectionReason == null &&
@@ -50,14 +55,39 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
     ): TranscodeOutcome = withContext(Dispatchers.Main.immediate) {
         request.outputFile.parentFile?.mkdirs()
         request.outputFile.delete()
-        suspendCancellableCoroutine { continuation ->
-            startTransformer(request, onProgress, continuation)
+        try {
+            coroutineScope {
+                val progress = Channel<TranscodeProgress>(Channel.CONFLATED)
+                val collector = launch {
+                    for (update in progress) onProgress(update)
+                }
+                try {
+                    suspendCancellableCoroutine<TranscodeOutcome> { continuation ->
+                        startTransformer(request, { progress.trySend(it) }, continuation)
+                    }
+                } finally {
+                    progress.close()
+                    collector.join()
+                }
+            }
+        } catch (cancellation: CancellationException) {
+            request.outputFile.delete()
+            throw cancellation
+        } catch (error: Throwable) {
+            request.outputFile.delete()
+            TranscodeOutcome.Failure(
+                TranscodeFailure(
+                    FailureCode.ENGINE_ERROR,
+                    "Android's hardware converter could not update or complete this conversion.",
+                    "${error::class.java.simpleName}: ${error.message.orEmpty()}".takeLast(MAX_ERROR_DETAIL_LENGTH),
+                ),
+            )
         }
     }
 
     private fun startTransformer(
         request: TranscodeRequest,
-        onProgress: suspend (TranscodeProgress) -> Unit,
+        onProgress: (TranscodeProgress) -> Unit,
         continuation: CancellableContinuation<TranscodeOutcome>,
     ) {
         val handler = Handler(Looper.getMainLooper())
@@ -76,7 +106,7 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
             .build()
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, result: ExportResult) {
-                transformer = null
+                clearActive()
                 if (continuation.isActive) {
                     continuation.resume(
                         TranscodeOutcome.Success(TranscodeResult(name, request.outputFile)),
@@ -89,7 +119,7 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
                 result: ExportResult,
                 exception: ExportException,
             ) {
-                transformer = null
+                clearActive()
                 request.outputFile.delete()
                 if (continuation.isActive) {
                     continuation.resume(
@@ -112,6 +142,8 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
             .addListener(listener)
             .build()
         transformer = created
+        activeContinuation = continuation
+        activeOutput = request.outputFile
 
         val videoEffects = mutableListOf<Effect>()
         if (request.probe.displayWidth > request.spec.width || request.probe.displayHeight > request.spec.height) {
@@ -128,13 +160,16 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
             .build()
 
         val progressHolder = ProgressHolder()
+        var lastPercent = -1
         val poll = object : Runnable {
             override fun run() {
                 val active = transformer ?: return
                 val state = active.getProgress(progressHolder)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                    kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launchSafely {
-                        onProgress(TranscodeProgress(progressHolder.progress.coerceIn(0, 99)))
+                    val percent = progressHolder.progress.coerceIn(0, 99)
+                    if (percent != lastPercent) {
+                        lastPercent = percent
+                        onProgress(TranscodeProgress(percent))
                     }
                 }
                 if (transformer != null) handler.postDelayed(this, 500)
@@ -143,7 +178,7 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
         continuation.invokeOnCancellation {
             handler.post {
                 created.cancel()
-                transformer = null
+                clearActive()
                 request.outputFile.delete()
             }
         }
@@ -152,7 +187,29 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
     }
 
     override fun cancel() {
-        Handler(Looper.getMainLooper()).post { transformer?.cancel() }
+        Handler(Looper.getMainLooper()).post {
+            val active = transformer ?: return@post
+            active.cancel()
+            activeOutput?.delete()
+            transformer = null
+            activeOutput = null
+            activeContinuation?.let { continuation ->
+                activeContinuation = null
+                if (continuation.isActive) {
+                    continuation.resume(
+                        TranscodeOutcome.Failure(
+                            TranscodeFailure(FailureCode.CANCELED, "Conversion canceled."),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun clearActive() {
+        transformer = null
+        activeContinuation = null
+        activeOutput = null
     }
 
     private fun audioProcessors(request: TranscodeRequest): List<AudioProcessor> {
@@ -178,7 +235,8 @@ class Media3TranscodeEngine(private val context: Context) : TranscodeEngine {
         processors += resampler
         return processors
     }
-}
 
-private fun kotlinx.coroutines.CoroutineScope.launchSafely(block: suspend () -> Unit) =
-    launch { runCatching { block() } }
+    private companion object {
+        const val MAX_ERROR_DETAIL_LENGTH = 8_000
+    }
+}

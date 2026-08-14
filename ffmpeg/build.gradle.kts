@@ -18,8 +18,9 @@ android {
 }
 
 dependencies {
-    implementation(project(":transcoder"))
+    api(project(":transcoder"))
     implementation(files("libs/ffmpeg-kit-next-8.1.1.aar"))
+    // The local AAR has no POM, but FFmpegKit's exception path references this library.
     implementation(libs.smart.exception)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)

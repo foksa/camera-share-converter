@@ -24,10 +24,14 @@ import dev.foksa.camerashareconverter.transcoder.TranscodeProgress
 import dev.foksa.camerashareconverter.transcoder.TranscodeRequest
 import dev.foksa.camerashareconverter.transcoder.TranscodeResult
 import dev.foksa.camerashareconverter.transcoder.TransferCharacteristic
+import dev.foksa.camerashareconverter.transcoder.ThumbnailGenerator
+import dev.foksa.camerashareconverter.transcoder.ThumbnailRequest
 import dev.foksa.camerashareconverter.transcoder.VideoCodec
 import dev.foksa.camerashareconverter.transcoder.estimatedOutputBytes
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -53,11 +57,12 @@ import kotlin.math.roundToLong
  * FFmpegKitNext owns the native demux/decode/filter/encode/mux lifecycle. This class is deliberately
  * limited to Android URI preparation, our export policy, progress translation and error mapping.
  */
-class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
+class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge, ThumbnailGenerator {
     override val name: String = "FFmpegKitNext software decoder"
 
     private val activeSession = AtomicReference<FFmpegSession?>()
     private val canceled = AtomicBoolean(false)
+    private val transcoding = AtomicBoolean(false)
     private val available by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         runCatching {
             FFmpegKitConfig.getFFmpegVersion().removePrefix("n") == EXPECTED_FFMPEG_VERSION
@@ -83,102 +88,187 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
         }
     }
 
+    override suspend fun generateThumbnail(request: ThumbnailRequest): Result<File> = withContext(Dispatchers.IO) {
+        if (!isAvailable) {
+            return@withContext Result.failure(IllegalStateException("The FFmpegKitNext decoder pack is unavailable."))
+        }
+
+        request.outputFile.parentFile?.mkdirs()
+        request.outputFile.delete()
+        val input = prepareInput(request.inputUri, THUMBNAIL_RESERVE_BYTES).getOrElse { error ->
+            return@withContext Result.failure(error)
+        }
+
+        input.use { prepared ->
+            val arguments = FfmpegCommandFactory.buildThumbnail(
+                input = prepared.ffmpegPath,
+                output = request.outputFile.absolutePath,
+                probe = request.probe,
+                positionMs = request.positionMs,
+            )
+            val session = executeUntracked(arguments)
+            if (ReturnCode.isSuccess(session.getReturnCode()) && request.outputFile.length() > 0L) {
+                Result.success(request.outputFile)
+            } else {
+                request.outputFile.delete()
+                Result.failure(
+                    IllegalStateException(
+                        session.getAllLogsAsString().ifBlank {
+                            session.getFailStackTrace().orEmpty().ifBlank { "FFmpegKitNext could not extract a thumbnail." }
+                        }.takeLast(MAX_ERROR_DETAIL_LENGTH),
+                    ),
+                )
+            }
+        }
+    }
+
     override suspend fun transcode(
         request: TranscodeRequest,
         onProgress: suspend (TranscodeProgress) -> Unit,
-    ): TranscodeOutcome {
+    ): TranscodeOutcome = withContext(Dispatchers.IO) {
         if (!isAvailable) {
-            return TranscodeOutcome.Failure(
+            return@withContext TranscodeOutcome.Failure(
                 TranscodeFailure(FailureCode.DECODER_UNAVAILABLE, "The FFmpegKitNext decoder pack is unavailable."),
             )
         }
 
+        transcoding.set(true)
         canceled.set(false)
-        request.outputFile.parentFile?.mkdirs()
-        request.outputFile.delete()
-        val expectedOutputBytes = request.probe.estimatedOutputBytes(request.spec)
-        val input = prepareInput(request.inputUri, expectedOutputBytes).getOrElse { error ->
-            val failure = (error as? SeekableInputException)?.failure ?: TranscodeFailure(
-                FailureCode.IO,
-                "The selected video could not be opened.",
-                error.message,
-            )
-            return TranscodeOutcome.Failure(failure)
-        }
-
-        return input.use { prepared ->
-            var lastDetail = "FFmpegKitNext did not start."
-            for (profile in H264_PROFILES) {
-                coroutineContext.ensureActive()
-                if (canceled.get()) return@use canceledOutcome()
-                request.outputFile.delete()
-
-                val command = FfmpegCommandFactory.build(
-                    input = prepared.ffmpegPath,
-                    output = request.outputFile.absolutePath,
-                    probe = request.probe,
-                    spec = request.spec,
-                    profile = profile,
+        try {
+            request.outputFile.parentFile?.mkdirs()
+            request.outputFile.delete()
+            val expectedOutputBytes = request.probe.estimatedOutputBytes(request.spec)
+            val input = prepareInput(Uri.parse(request.inputUri), expectedOutputBytes).getOrElse { error ->
+                val failure = (error as? SeekableInputException)?.failure ?: TranscodeFailure(
+                    FailureCode.IO,
+                    "The selected video could not be opened.",
+                    error.message,
                 )
-                val lastPercent = AtomicInteger(-1)
-                val session = execute(command) { processedTimeMs ->
-                    val percent = if (request.probe.durationMs > 0L) {
-                        ((processedTimeMs * 100L) / request.probe.durationMs).toInt().coerceIn(0, 99)
-                    } else {
-                        0
-                    }
-                    if (lastPercent.getAndSet(percent) != percent) {
-                        onProgress(TranscodeProgress(percent, processedTimeMs))
-                    }
-                }
-
-                if (ReturnCode.isSuccess(session.getReturnCode()) && request.outputFile.length() > 0L) {
-                    activeSession.compareAndSet(session, null)
-                    return@use TranscodeOutcome.Success(TranscodeResult(name, request.outputFile))
-                }
-                if (canceled.get() || ReturnCode.isCancel(session.getReturnCode())) {
-                    request.outputFile.delete()
-                    return@use canceledOutcome()
-                }
-                lastDetail = session.getAllLogsAsString().ifBlank {
-                    session.getFailStackTrace().orEmpty().ifBlank {
-                        "FFmpegKitNext returned ${session.getReturnCode()?.value ?: "no return code"}."
-                    }
-                }
+                return@withContext TranscodeOutcome.Failure(failure)
             }
 
+            input.use { prepared ->
+                val attemptDetails = mutableListOf<String>()
+                for ((attempt, profile) in H264_PROFILES.withIndex()) {
+                    coroutineContext.ensureActive()
+                    if (canceled.get()) return@use canceledOutcome()
+                    request.outputFile.delete()
+                    if (attempt > 0) onProgress(TranscodeProgress(0))
+
+                    val command = FfmpegCommandFactory.build(
+                        input = prepared.ffmpegPath,
+                        output = request.outputFile.absolutePath,
+                        probe = request.probe,
+                        spec = request.spec,
+                        profile = profile,
+                    )
+                    val lastPercent = AtomicInteger(-1)
+                    val session = execute(command) { processedTimeMs ->
+                        val percent = if (request.probe.durationMs > 0L) {
+                            ((processedTimeMs * 100L) / request.probe.durationMs).toInt().coerceIn(0, 99)
+                        } else {
+                            0
+                        }
+                        if (lastPercent.getAndSet(percent) != percent) {
+                            onProgress(TranscodeProgress(percent, processedTimeMs))
+                        }
+                    }
+
+                    if (ReturnCode.isSuccess(session.getReturnCode()) && request.outputFile.length() > 0L) {
+                        return@use TranscodeOutcome.Success(TranscodeResult(name, request.outputFile))
+                    }
+                    if (canceled.get() || ReturnCode.isCancel(session.getReturnCode())) {
+                        request.outputFile.delete()
+                        return@use canceledOutcome()
+                    }
+                    val detail = session.getAllLogsAsString().ifBlank {
+                        session.getFailStackTrace().orEmpty().ifBlank {
+                            "FFmpegKitNext returned ${session.getReturnCode()?.value ?: "no return code"}."
+                        }
+                    }.takeLast(MAX_ERROR_DETAIL_LENGTH)
+                    attemptDetails += "Profile $profile:\n$detail"
+                    if (detail.indicatesEncoderUnavailable()) break
+                }
+
+                request.outputFile.delete()
+                val combinedDetail = attemptDetails.joinToString("\n\n").ifBlank {
+                    "FFmpegKitNext did not start."
+                }.takeLast(MAX_ERROR_DETAIL_LENGTH)
+                val encoderUnavailable = combinedDetail.indicatesEncoderUnavailable()
+                TranscodeOutcome.Failure(
+                    TranscodeFailure(
+                        if (encoderUnavailable) FailureCode.ENCODER_UNAVAILABLE else FailureCode.ENGINE_ERROR,
+                        if (encoderUnavailable) {
+                            "This device cannot hardware-encode the required H.264 output."
+                        } else {
+                            "FFmpegKitNext could not convert this video."
+                        },
+                        combinedDetail,
+                    ),
+                )
+            }
+        } catch (cancellation: CancellationException) {
             request.outputFile.delete()
-            val encoderUnavailable = lastDetail.indicatesEncoderUnavailable()
+            throw cancellation
+        } catch (error: Throwable) {
+            request.outputFile.delete()
             TranscodeOutcome.Failure(
                 TranscodeFailure(
-                    if (encoderUnavailable) FailureCode.ENCODER_UNAVAILABLE else FailureCode.ENGINE_ERROR,
-                    if (encoderUnavailable) {
-                        "This device cannot hardware-encode the required H.264 output."
-                    } else {
-                        "FFmpegKitNext could not convert this video."
-                    },
-                    lastDetail.takeLast(MAX_ERROR_DETAIL_LENGTH),
+                    FailureCode.ENGINE_ERROR,
+                    "FFmpegKitNext could not update or complete this conversion.",
+                    "${error::class.java.simpleName}: ${error.message.orEmpty()}".takeLast(MAX_ERROR_DETAIL_LENGTH),
                 ),
             )
+        } finally {
+            activeSession.getAndSet(null)?.cancel()
+            canceled.set(false)
+            transcoding.set(false)
         }
     }
 
     override fun cancel() {
-        canceled.set(true)
-        activeSession.get()?.cancel()
+        if (transcoding.get()) {
+            canceled.set(true)
+            activeSession.get()?.cancel()
+        }
+    }
+
+    fun cleanupTemporaryFiles() {
+        File(context.cacheDir, "staging").listFiles()?.forEach(File::delete)
     }
 
     private suspend fun execute(
         arguments: Array<String>,
         onProgress: suspend (Long) -> Unit,
-    ): FFmpegSession = kotlinx.coroutines.coroutineScope {
-        executeSession(arguments, this, onProgress)
+    ): FFmpegSession = coroutineScope {
+        val progress = Channel<Long>(Channel.CONFLATED)
+        val collector = launch {
+            for (timeMs in progress) onProgress(timeMs)
+        }
+        try {
+            executeSession(arguments) { progress.trySend(it) }
+        } finally {
+            progress.close()
+            collector.join()
+        }
     }
+
+    private suspend fun executeUntracked(arguments: Array<String>): FFmpegSession =
+        suspendCancellableCoroutine { continuation ->
+            val session = FFmpegKit.executeWithArgumentsAsync(
+                arguments,
+                { completed ->
+                    if (continuation.isActive) continuation.resume(completed)
+                },
+                null,
+                null,
+            )
+            continuation.invokeOnCancellation { session.cancel() }
+        }
 
     private suspend fun executeSession(
         arguments: Array<String>,
-        progressScope: CoroutineScope,
-        onProgress: suspend (Long) -> Unit,
+        onProgress: (Long) -> Unit,
     ): FFmpegSession = suspendCancellableCoroutine { continuation ->
         val completedBeforeRegistration = AtomicBoolean(false)
         val session = FFmpegKit.executeWithArgumentsAsync(
@@ -191,7 +281,7 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
             null,
             { statistics ->
                 val timeMs = statistics.time.roundToLong().coerceAtLeast(0L)
-                progressScope.launch { onProgress(timeMs) }
+                onProgress(timeMs)
             },
         )
         activeSession.set(session)
@@ -204,14 +294,14 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
         val video = streams.firstOrNull { it.getType() == "video" } ?: return null
         val audio = streams.firstOrNull { it.getType() == "audio" }
         val videoProperties = video.getAllProperties() ?: JSONObject()
-        val allMetadata = media.getAllProperties()?.toString().orEmpty().lowercase()
+        val logMetadata = logMetadata(media.getTags(), video.getTags())
         val pixelFormat = video.getFormat().orEmpty().lowercase()
         val codecName = video.getCodec().orEmpty().lowercase()
         val codecTag = video.getStringProperty("codec_tag_string").orEmpty().lowercase()
         val profile = video.getStringProperty("profile").orEmpty()
         val codec = videoCodec(codecName, codecTag, profile)
         val rotation = rotationDegrees(videoProperties)
-        val transfer = transferCharacteristic(videoProperties, codecTag, allMetadata)
+        val transfer = transferCharacteristic(videoProperties, codecTag, logMetadata)
 
         return MediaProbe(
             codec = codec,
@@ -246,15 +336,16 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
             ?: throw SeekableInputException(
                 TranscodeFailure(FailureCode.IO, "The selected video could not be opened."),
             )
-        if (isSeekable(direct)) {
-            direct.close()
+        val seekableAndSize = direct.use { descriptor ->
+            isSeekable(descriptor) to (descriptor.statSize.takeIf { it >= 0L } ?: querySize(uri))
+        }
+        if (seekableAndSize.first) {
             return@runCatching PreparedInput.Saf(
                 FFmpegKitConfig.getSafParameterForRead(context, uri, true),
             )
         }
 
-        val knownSize = direct.statSize.takeIf { it >= 0L } ?: querySize(uri)
-        direct.close()
+        val knownSize = seekableAndSize.second
         if (knownSize == null) {
             throw SeekableInputException(
                 TranscodeFailure(
@@ -321,7 +412,7 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
     private fun transferCharacteristic(
         properties: JSONObject,
         codecTag: String,
-        allMetadata: String,
+        logMetadata: String,
     ): TransferCharacteristic {
         val sideData = properties.optJSONArray("side_data_list")?.toString().orEmpty().lowercase()
         if (codecTag in setOf("dvhe", "dvh1") || "dolby vision" in sideData || "dovi" in sideData) {
@@ -333,16 +424,33 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
         if (transfer in setOf("log100", "log316", "smpte428", "v-log", "vlog")) {
             return TransferCharacteristic.LOG
         }
-        if (LOG_MARKERS.any(allMetadata::contains)) return TransferCharacteristic.LOG
+        if (LOG_MARKERS.any(logMetadata::contains)) return TransferCharacteristic.LOG
+        if (transfer in BT2020_TRANSFER_NAMES || properties.optString("color_primaries").lowercase() == "bt2020") {
+            return TransferCharacteristic.BT2020_SDR
+        }
         if (transfer in SDR_TRANSFER_NAMES) return TransferCharacteristic.BT709
         return TransferCharacteristic.UNKNOWN
     }
 
     private fun isEncrypted(stream: StreamInformation): Boolean {
-        val properties = stream.getAllProperties()?.toString().orEmpty().lowercase()
+        val properties = stream.getAllProperties() ?: JSONObject()
         val codecTag = stream.getStringProperty("codec_tag_string").orEmpty().lowercase()
-        return codecTag in setOf("encv", "enca") || "encryption" in properties
+        val scheme = properties.optString("encryption_scheme").lowercase()
+        return codecTag in setOf("encv", "enca") ||
+            properties.optBoolean("encrypted") ||
+            (scheme.isNotBlank() && scheme != "none")
     }
+
+    private fun logMetadata(vararg tags: JSONObject?): String = buildList {
+        tags.filterNotNull().forEach { values ->
+            values.keys().forEach { key ->
+                val normalizedKey = key.lowercase()
+                if (LOG_METADATA_KEYS.any(normalizedKey::contains)) {
+                    add(values.optString(key).lowercase())
+                }
+            }
+        }
+    }.joinToString(" ")
 
     private fun bitDepth(properties: JSONObject, pixelFormat: String): Int? {
         properties.optInt("bits_per_raw_sample").takeIf { it > 0 }?.let { return it }
@@ -449,6 +557,7 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
     private companion object {
         const val EXPECTED_FFMPEG_VERSION = "8.1.2"
         const val STAGING_RESERVE_BYTES = 32L * 1024L * 1024L
+        const val THUMBNAIL_RESERVE_BYTES = 2L * 1024L * 1024L
         const val MAX_ERROR_DETAIL_LENGTH = 8_000
         val H264_PROFILES = listOf("high", "main", "baseline")
         val H264_CODEC_TAGS = setOf("avc1", "avc3", "xavc")
@@ -461,11 +570,11 @@ class FfmpegNativeBridge(private val context: Context) : NativeMediaBridge {
             "gamma28",
             "smpte170m",
             "smpte240m",
-            "bt2020-10",
-            "bt2020-12",
             "iec61966-2-1",
         )
+        val BT2020_TRANSFER_NAMES = setOf("bt2020-10", "bt2020-12")
         val LOG_MARKERS = listOf("s-log", "slog2", "slog3", "v-log", "vlog", "c-log", "logc")
+        val LOG_METADATA_KEYS = listOf("encoder", "gamma", "transfer", "color", "sony", "picture_profile")
         val ENCODER_ERROR_MARKERS = listOf(
             "unknown encoder 'h264_mediacodec'",
             "encoder not found",
