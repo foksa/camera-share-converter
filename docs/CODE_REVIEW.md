@@ -1,4 +1,4 @@
-# Camera Share Converter — Architecture & Code Quality Review
+# Camera Video Converter — Architecture & Code Quality Review
 
 **Reviewed:** 2026-08-14 · **Commit:** `343da6d` plus uncommitted working tree (thumbnail feature in flight)
 **Scope:** All first-party Kotlin, Gradle configuration, licensing, tests, and docs. The vendored `.android-sdk/` (correctly gitignored, not tracked) is excluded.
@@ -38,7 +38,7 @@ None of these is a "rewrite it" problem. Item 0 is a one-line fix. Items 1–3 a
 
 ## 2. What the system does
 
-Sony A6700 (and other camera) footage — XAVC H.264/H.265, often 4K, 4:2:2, 10-bit, 100/120 fps — is transcoded on-device into a "share preset": **1080p H.264 8-bit 4:2:0 BT.709 SDR, AAC-LC 48 kHz stereo, faststart MP4**, saved to `Movies/Camera Share Converter/` via MediaStore. Everything is offline; the app has no internet permission.
+Sony A6700 (and other camera) footage — XAVC H.264/H.265, often 4K, 4:2:2, 10-bit, 100/120 fps — is transcoded on-device into a "share preset": **1080p H.264 8-bit 4:2:0 BT.709 SDR, AAC-LC 48 kHz stereo, faststart MP4**, saved to `Movies/Camera Video Converter/` via MediaStore. Everything is offline; the app has no internet permission.
 
 The interesting design decision is the **hybrid engine**: Android's Media3 `Transformer` (hardware, fast, but cannot decode 4:2:2/4:4:4) is tried first, and a bundled FFmpeg build (software decode → `h264_mediacodec` hardware encode) is the fallback. No GPL encoder is bundled, so if the device has no MediaCodec H.264 encoder, conversion fails explicitly rather than silently producing nothing.
 
@@ -362,7 +362,7 @@ Swap the two lines so state lands first, and move `generate` off the critical pa
 
 - **Raw obfuscated stack traces are rendered in the release UI.** `JobRepository.kt:99` and `:203` store `error.stackTraceToString()`; `CameraShareApp.kt:317-319` displays it. With `isMinifyEnabled = true`, users see three lines of `a.b.c(SourceFile)`.
 - **Denying `POST_NOTIFICATIONS` degenerates into a silent permanent loop.** `MainActivity.kt:30-32` discards the result boolean: `registerForActivityResult(RequestPermission()) { startConversionService() }`. The FGS start is still *legal* — denial doesn't block starting or running a foreground service, and the start comes from a visible Activity — but the user loses the progress bar and, critically, the Cancel action (`ConversionService.kt:188`). The only remaining cancel affordance requires reopening the app. After two denials the system dialog stops appearing entirely and the callback still starts the service. There is no `shouldShowRequestPermissionRationale`, no rationale UI, and no settings deep-link anywhere in the module.
-- **`device-transfer` backup rule omits the database.** `res/xml/data_extraction_rules.xml` excludes `camera_share.db` from `<cloud-backup>` but excludes only `conversion/` from `<device-transfer>`. The job table therefore lands on a new device carrying dead SAF URIs and MediaStore IDs from the old one. The asymmetry looks unintentional. Separately, `android:fullBackupContent` (`AndroidManifest.xml:14`) points at `backup_rules.xml`, which uses the `<full-backup-content>` format that applies only to Android 11 and below — dead config at `minSdk 33`, and misleading enough that someone could edit the wrong file and start shipping the DB to Google Drive.
+- **`device-transfer` backup rule omits the database.** `res/xml/data_extraction_rules.xml` excludes `camera_video_converter.db` from `<cloud-backup>` but excludes only `conversion/` from `<device-transfer>`. The job table therefore lands on a new device carrying dead SAF URIs and MediaStore IDs from the old one. The asymmetry looks unintentional. Separately, `android:fullBackupContent` (`AndroidManifest.xml:14`) points at `backup_rules.xml`, which uses the `<full-backup-content>` format that applies only to Android 11 and below — dead config at `minSdk 33`, and misleading enough that someone could edit the wrong file and start shipping the DB to Google Drive.
 - **`ThumbnailStore.cleanupOrphans` uses a stale snapshot.** `JobRepository.kt:32-34` calls `dao.allIds()` and *then* `cleanupOrphans(...)`; the mutex is acquired only after the query returns. A job added in that gap exists in the DB but not in the snapshot, so its thumbnail can be deleted as an orphan — permanently, since there is no regeneration path anywhere (the same reason an OS cache eviction leaves a blank preview forever). Passing a lambda that re-reads the IDs *inside* the lock closes it. The filtering logic itself is correct, and the mutex does correctly prevent deletion mid-generation. Nit: `ThumbnailStore.kt:29`'s `pending.delete()` targets a path built from a freshly-minted UUID and can never exist — dead line.
 - **`JobEntity` round-tripping loses data in several places.** `toDomain:63` gates the *entire* probe on one column (`codec?.let { … }`), so every other probe field is silently discarded if `codec` is null. `toDomain:55` discriminates the error object on `errorMessage` rather than `errorCode`. `withProbe:89-110` reads like "reset to analysed state" but leaves `progress`, `outputUri`, `errorCode`, `errorMessage` and `errorDetail` untouched — safe today only because both callers pre-clear them, and a landmine for the third. `enumOrDefault` (`:112-113`) allocates a fresh array per call via `enumValues<T>()`, four times per row on every flow emission.
 - **State names are stringly-typed in five places.** `JobDao.kt:21`, `:24`, `:36`, `:43` hardcode state literals in SQL and there is no `@TypeConverter`. Renaming a `JobState` constant compiles cleanly, breaks the queries, and — via `toDomain:52`'s `enumOrDefault(state, JobState.FAILED)` — surfaces as *fabricated conversion failures*.
@@ -430,7 +430,7 @@ Worth stating explicitly because it is the obvious place for an app like this to
 
 ### 4.10 NIT
 
-- `JobRepository.kt:25` and `:264` use fully-qualified `dev.foksa.camerashareconverter.transcoder.ConversionJob` / `MediaProbe` inline instead of importing.
+- `JobRepository.kt:25` and `:264` use fully-qualified `dev.foksa.cameravideoconverter.transcoder.ConversionJob` / `MediaProbe` inline instead of importing.
 - `CameraShareApp.kt:171` uses fully-qualified `androidx.compose.foundation.layout.PaddingValues`.
 - `Media3TranscodeEngine.kt:136` uses fully-qualified `kotlinx.coroutines.CoroutineScope`.
 - `FfmpegNativeBridge.kt:210` uses fully-qualified `kotlinx.coroutines.coroutineScope`.

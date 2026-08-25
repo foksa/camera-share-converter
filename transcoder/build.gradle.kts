@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.foksa.camerashareconverter.transcoder"
+    namespace = "dev.foksa.cameravideoconverter.transcoder"
     compileSdk = 36
     defaultConfig { minSdk = 33 }
     compileOptions {

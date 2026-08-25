@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CameraShareConverter"
+rootProject.name = "CameraVideoConverter"
 include(":app", ":transcoder", ":ffmpeg")
 

@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.foksa.camerashareconverter"
+    namespace = "dev.foksa.cameravideoconverter"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.foksa.camerashareconverter"
+        applicationId = "dev.foksa.cameravideoconverter"
         minSdk = 33
         targetSdk = 36
         versionCode = 1

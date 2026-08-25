@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.foksa.camerashareconverter.ffmpeg"
+    namespace = "dev.foksa.cameravideoconverter.ffmpeg"
     compileSdk = 36
     defaultConfig {
         minSdk = 33

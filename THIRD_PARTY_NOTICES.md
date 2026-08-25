@@ -2,7 +2,7 @@
 
 ## FFmpegKitNext 8.1.1 and FFmpeg 8.1.2
 
-Camera Share Converter distributes a locally built FFmpegKitNext 8.1.1 Android AAR containing dynamically linked FFmpeg 8.1.2 shared libraries. The bundle is licensed under the GNU Lesser General Public License, version 3.0 or later.
+Camera Video Converter distributes a locally built FFmpegKitNext 8.1.1 Android AAR containing dynamically linked FFmpeg 8.1.2 shared libraries. The bundle is licensed under the GNU Lesser General Public License, version 3.0 or later.
 
 - FFmpegKitNext source: https://github.com/arthenica/ffmpeg-kit-next/tree/1022763a9488f0995db6505d4d4142347714758d
 - FFmpeg source used by the build: https://github.com/arthenica/FFmpeg/tree/38b88335f99e76ed89ff3c93f877fdefce736c13

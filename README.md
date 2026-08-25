@@ -1,8 +1,8 @@
-# Camera Share Converter
+# Camera Video Converter
 
-Camera Share Converter is a free, offline Android app that turns difficult camera files into ordinary H.264/AAC MP4 videos that are easy to play and share from a phone. It is designed around Sony A6700 footage, but accepts unencrypted SDR H.264 and H.265 MP4/MOV files from any camera.
+Camera Video Converter is a free, offline Android app that turns difficult camera files into ordinary H.264/AAC MP4 videos that are easy to play and share from a phone. It is designed around Sony A6700 footage, but accepts unencrypted SDR H.264 and H.265 MP4/MOV files from any camera.
 
-The app requests no broad storage access and has no internet permission, ads, analytics, accounts, subscriptions, or cloud service. It uses Android's document picker for input and saves completed videos to `Movies/Camera Share Converter`.
+The app requests no broad storage access and has no internet permission, ads, analytics, accounts, subscriptions, or cloud service. It uses Android's document picker for input and saves completed videos to `Movies/Camera Video Converter`.
 
 After analysis, FFmpeg creates a small offline JPEG thumbnail for each supported clip so footage can be identified before conversion. Thumbnails stay in the app cache and are removed with their queue entries.
 
@@ -67,4 +67,9 @@ Instrumentation and real-device conversion tests require an Android 13+ ARM64 de
 
 Application code is licensed under Apache-2.0. FFmpegKitNext and its dynamically linked FFmpeg build are separate works distributed under LGPL-3.0-or-later; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [ffmpeg/README.md](ffmpeg/README.md).
 
-Camera Share Converter is an independent project and is not affiliated with or endorsed by Sony.
+Camera Video Converter is an independent project and is not affiliated with or endorsed by Sony.
+
+## Privacy
+
+Camera Video Converter processes videos entirely on the device and collects no data. See the
+[privacy policy](https://foksa.github.io/camera-video-converter/privacy/).
