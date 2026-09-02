@@ -2,7 +2,7 @@
 
 ## Automated synthetic coverage
 
-`test-fixtures/generate_fixtures.sh` creates short clips covering H.264 and HEVC, 8/10-bit, 4:2:0/4:2:2/4:4:4, HD/4K, 24–120 fps, rotation, interlacing, AAC/PCM/multichannel/no-audio, MOV, fragmented MP4, and truncation. Run each supported fixture through both forced routes on an ARM64 Android 13+ test device:
+`test-fixtures/generate_fixtures.sh` creates short clips covering H.264 and HEVC, 8/10-bit, 4:2:0/4:2:2/4:4:4, HD/4K, 24–120 fps, rotation, interlacing, AAC/PCM/multichannel/no-audio, MOV, fragmented MP4, and truncation. Run each supported fixture through both forced routes on an ARM64 Android 15+ test device:
 
 1. Media3 hardware route for 4:2:0 inputs.
 2. FFmpeg software-decode fallback for all inputs, including 4:2:2 and 4:4:4.
@@ -20,9 +20,9 @@ Validate every success with `test-fixtures/validate_output.sh`, then play it thr
 - Insufficient storage fails before staging/conversion.
 - Repeated source names become `_share_1080p.mp4`, `_share_1080p_2.mp4`, and so on.
 - Denying notification permission still allows the foreground task under Android's system behavior and leaves in-app progress visible.
-- Android 15+ media-processing timeout stops safely and leaves no partial output.
-- Android 13 and 14 use the `dataSync` foreground-service fallback; Android 15+ uses `mediaProcessing`.
-- Verify the foreground service starts and cancellation is recorded on one API 33 or 34 device before release.
+- The media-processing timeout stops safely and leaves no partial output.
+- Verify the foreground service starts and cancellation is recorded before release. The service runs
+  as `mediaProcessing` on every supported release, since `minSdk` is 35.
 
 ## Private A6700 clips
 

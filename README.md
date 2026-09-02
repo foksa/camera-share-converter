@@ -61,7 +61,7 @@ The script checks out FFmpegKitNext commit `1022763a9488f0995db6505d4d4142347714
 ./test-fixtures/validate_output.sh input.mp4 converted.mp4
 ```
 
-Instrumentation and real-device conversion tests require an Android 13+ ARM64 device. The private A6700 matrix and manual sharing checks are documented in [docs/TEST_MATRIX.md](docs/TEST_MATRIX.md). Real camera clips belong in `test-fixtures/private/`, which is gitignored.
+Instrumentation and real-device conversion tests require an Android 15+ ARM64 device. The private A6700 matrix and manual sharing checks are documented in [docs/TEST_MATRIX.md](docs/TEST_MATRIX.md). Real camera clips belong in `test-fixtures/private/`, which is gitignored.
 
 ## License and independence
 

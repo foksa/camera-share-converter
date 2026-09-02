@@ -1,8 +1,49 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.ksp)
 }
+
+// Release builds are signed with a private upload key described by keystore.properties in the
+// repository root. Both that file and the keystore itself stay out of git. There is deliberately
+// no debug-key fallback, because a release artifact signed with the debug key is rejected by Play
+// and is easy to ship by accident.
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+
+val releaseSigningRequested = gradle.startParameter.taskNames.any { requested ->
+    val task = requested.substringAfterLast(':')
+    task == "build" || task == "assemble" || task == "bundle" ||
+        task.startsWith("assembleRelease") || task.startsWith("bundleRelease") ||
+        task.startsWith("packageRelease") || task.startsWith("installRelease")
+}
+
+fun loadKeystoreProperties(): Properties {
+    if (!keystorePropertiesFile.exists()) {
+        throw GradleException(
+            """
+            Release signing is not configured, so this build was stopped instead of falling back
+            to the debug key.
+
+            Create ${keystorePropertiesFile.absolutePath} containing:
+
+                storeFile=/absolute/path/to/camera-video-converter-upload.jks
+                storePassword=<keystore password>
+                keyAlias=upload
+                keyPassword=<key password>
+
+            Never commit that file or the keystore.
+            """.trimIndent(),
+        )
+    }
+    return Properties().apply { keystorePropertiesFile.inputStream().use(::load) }
+}
+
+fun Properties.require(key: String): String =
+    getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: throw GradleException("keystore.properties has no value for '$key'.")
+
 
 android {
     namespace = "dev.foksa.cameravideoconverter"
@@ -10,10 +51,10 @@ android {
 
     defaultConfig {
         applicationId = "dev.foksa.cameravideoconverter"
-        minSdk = 33
+        minSdk = 35
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         ndk {
@@ -21,8 +62,27 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            if (releaseSigningRequested || keystorePropertiesFile.exists()) {
+                val properties = loadKeystoreProperties()
+                val configured = properties.require("storeFile")
+                    .replaceFirst(Regex("^~"), System.getProperty("user.home"))
+                val keystore = rootProject.file(configured)
+                if (!keystore.isFile) {
+                    throw GradleException("Keystore not found at ${keystore.absolutePath}.")
+                }
+                storeFile = keystore
+                storePassword = properties.require("storePassword")
+                keyAlias = properties.require("keyAlias")
+                keyPassword = properties.require("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

@@ -6,7 +6,7 @@ android {
     namespace = "dev.foksa.cameravideoconverter.ffmpeg"
     compileSdk = 36
     defaultConfig {
-        minSdk = 33
+        minSdk = 35
         ndk {
             abiFilters += "arm64-v8a"
         }

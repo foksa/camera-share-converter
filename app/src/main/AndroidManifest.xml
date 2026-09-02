@@ -4,7 +4,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -29,6 +28,6 @@
         <service
             android:name=".service.ConversionService"
             android:exported="false"
-            android:foregroundServiceType="mediaProcessing|dataSync" />
+            android:foregroundServiceType="mediaProcessing" />
     </application>
 </manifest>

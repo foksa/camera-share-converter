@@ -11,7 +11,6 @@ import android.content.ClipData
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
-import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -241,22 +240,15 @@ class ConversionService : LifecycleService() {
     }
 
     private fun startAsForeground(label: String, progress: Int, indeterminate: Boolean) {
-        val notification = conversionNotification(label, progress, indeterminate)
-        val foregroundType = if (Build.VERSION.SDK_INT >= 35) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        }
         startForeground(
             FOREGROUND_NOTIFICATION_ID,
-            notification,
-            foregroundType,
+            conversionNotification(label, progress, indeterminate),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING,
         )
     }
 
     private fun updateForegroundNotification(label: String, progress: Int) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             startAsForeground(label, progress, false)
