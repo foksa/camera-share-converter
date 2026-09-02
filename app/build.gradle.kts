@@ -12,6 +12,11 @@ plugins {
 // and is easy to ship by accident.
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 
+// CI builds a release bundle purely to verify its contents, and has no access to the private key.
+// -PallowUnsignedRelease=true produces an unsigned bundle for that purpose. It cannot be published,
+// and it still never uses the debug key, so the guarantee above is intact.
+val allowUnsignedRelease = providers.gradleProperty("allowUnsignedRelease").orNull.toBoolean()
+
 val releaseSigningRequested = gradle.startParameter.taskNames.any { requested ->
     val task = requested.substringAfterLast(':')
     task == "build" || task == "assemble" || task == "bundle" ||
@@ -34,6 +39,9 @@ fun loadKeystoreProperties(): Properties {
                 keyPassword=<key password>
 
             Never commit that file or the keystore.
+
+            To build an unsigned release bundle for verification only, pass
+            -PallowUnsignedRelease=true. That artifact cannot be published.
             """.trimIndent(),
         )
     }
@@ -64,7 +72,7 @@ android {
 
     signingConfigs {
         create("release") {
-            if (releaseSigningRequested || keystorePropertiesFile.exists()) {
+            if (!allowUnsignedRelease && (releaseSigningRequested || keystorePropertiesFile.exists())) {
                 val properties = loadKeystoreProperties()
                 val configured = properties.require("storeFile")
                     .replaceFirst(Regex("^~"), System.getProperty("user.home"))
@@ -82,7 +90,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (allowUnsignedRelease) null else signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

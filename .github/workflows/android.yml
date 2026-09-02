@@ -21,7 +21,7 @@ jobs:
       - name: Install Android SDK 36
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Unit tests, lint, and release build
-        run: ./gradlew :transcoder:testDebugUnitTest :ffmpeg:testDebugUnitTest :app:lintDebug :app:bundleRelease
+        run: ./gradlew :transcoder:testDebugUnitTest :ffmpeg:testDebugUnitTest :app:lintDebug :app:bundleRelease -PallowUnsignedRelease=true
       - name: Verify release legal notices
         run: |
           unzip -Z1 app/build/outputs/bundle/release/app-release.aab | grep -Fx base/res/raw/license.txt
